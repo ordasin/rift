@@ -1,5 +1,7 @@
 # RIFT · Navegador gaming para Windows
 
+**Desarrollado y escrito por [ordasin](https://github.com/ordasin).**
+
 RIFT es un navegador experimental escrito en Rust para quienes quieren consultar una guía, mantener música de fondo o tener varias pestañas abiertas mientras juegan. Su función principal es **suspender las páginas ocultas y dejar que el usuario elija cuáles deben seguir activas**.
 
 [Descargar RIFT 0.3 para Windows x64](https://github.com/ordasin/rift/releases/download/v0.3.0/RIFT-0.3.exe) · [Notas de la versión](https://github.com/ordasin/rift/releases/tag/v0.3.0) · [Informar de un problema](https://github.com/ordasin/rift/issues)

@@ -2,6 +2,7 @@
 name="rift"
 version="0.3.0"
 edition="2021"
+authors = ["ordasin"]
 [dependencies]
 wry="0.58"
 url="2"

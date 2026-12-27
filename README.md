@@ -6,7 +6,7 @@ RIFT es un navegador experimental escrito en Rust para quienes quieren consultar
 
 [Descargar RIFT 0.3 para Windows x64](https://github.com/ordasin/rift/releases/download/v0.3.0/RIFT-0.3.exe) · [Notas de la versión](https://github.com/ordasin/rift/releases/tag/v0.3.0) · [Informar de un problema](https://github.com/ordasin/rift/issues)
 
-![Fondo de inicio de RIFT con montañas y un sol rojo](src/mountain.png)
+![Inicio de RIFT con buscador, accesos rápidos y monitor de recursos](docs/inicio.png)
 
 ## Primeros pasos
 
@@ -34,6 +34,10 @@ Get-FileHash .\RIFT-0.3.exe -Algorithm SHA256
 | Audio o protección manual | RIFT omite las vistas protegidas y las que WebView2 identifica como reproductoras de audio. |
 
 WebView2 decide si acepta cada solicitud de suspensión. No hay un límite rígido de RAM o CPU. Volver a una pestaña la reactiva. Si quieres que una aplicación siga procesando mensajes aunque esté en silencio, usa **Proteger**.
+
+![Modo Gaming con fondo negro, tema violeta y segunda pestaña protegida](docs/gaming.png)
+
+*El indicador Gaming y el botón Protegida muestran qué modo está activo y qué pestaña permanecerá despierta.*
 
 ### Detección de juegos
 

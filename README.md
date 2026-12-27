@@ -6,7 +6,7 @@ RIFT es un navegador experimental escrito en Rust para quienes quieren consultar
 
 [Descargar RIFT 0.5 para Windows x64](https://github.com/ordasin/rift/releases/download/v0.5.0/RIFT-0.5.exe) · [Notas de la versión](https://github.com/ordasin/rift/releases/tag/v0.5.0) · [Informar de un problema](https://github.com/ordasin/rift/issues)
 
-![Inicio de RIFT con buscador, accesos rápidos y monitor de recursos](docs/carbon05.png)
+[Ver las siete capturas de la versión 0.5](docs/galeria.md) · [Novedades y correcciones](CHANGELOG.md)
 
 ## Cuatro temas nativos
 
@@ -24,6 +24,10 @@ Pulsa **Personalizar** en la esquina inferior derecha de una pestaña nueva. El 
 - Pulsa el indicador de RAM y CPU o elige **⚙ → Rendimiento**. El panel muestra las últimas 48 muestras en gráficas con escala automática, las pestañas y el botón **Suspender inactivas**. La nota musical indica audio detectado por WebView2. El favicon depende del sitio.
 - La interfaz se dibuja en Rust mediante Win32 y GDI+. WebView2 sigue siendo el motor de las páginas web. Los controles del minirreproductor se comunican con el vídeo mediante JavaScript.
 
+| Personalizar el inicio | Sugerencias al escribir |
+| --- | --- |
+| ![Selector de temas, imagen, reloj y sugerencias](docs/personalizar05.png) | ![Buscador local con una sugerencia de YouTube](docs/sugerencias05.png) |
+
 ## Primeros pasos
 
 1. Necesitas Windows x64 y [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). Si ya tienes el runtime, basta con descargar y ejecutar **RIFT-0.5.exe**. El binario es experimental y no está firmado.
@@ -39,6 +43,10 @@ Get-FileHash .\RIFT-0.5.exe -Algorithm SHA256
 ~~~
 
 ## YouTube en una ventana flotante
+
+![Ventana flotante de RIFT 0.5 durante la reproducción](docs/flotante05.png)
+
+*Captura de la prueba con [Silent Heavy Rain on a Cottage](https://www.youtube.com/watch?v=PR4rPb_MTOs), de Josu Relax. La barra de RIFT se ha ocultado y quedan visibles los controles del vídeo.*
 
 1. Abre un vídeo en la web de escritorio de YouTube y pulsa **Flotar** en la barra superior.
 2. La ventana se abre encima de las demás. Mueve el ratón sobre el vídeo para mostrar la barra. Arrastra su zona central para mover la ventana y cualquier borde para cambiar el tamaño. Cerca de una esquina se ajusta al escritorio. El vídeo conserva su proporción. Si la ventana tiene otra forma, pueden aparecer bandas negras.
@@ -64,7 +72,7 @@ Se admite una ventana flotante a la vez en páginas de vídeo de escritorio de Y
 
 WebView2 decide si acepta cada solicitud de suspensión. No hay un límite rígido de RAM o CPU. Volver a una pestaña la reactiva. Si quieres que una aplicación siga procesando mensajes aunque esté en silencio, usa **Proteger**.
 
-![Phantom con el panel lateral de rendimiento](docs/phantom05.png)
+Pulsa **Suspender inactivas** en el panel para solicitar la suspensión sin dejar Gaming activado. Las pestañas protegidas y las que reproducen audio quedan excluidas.
 
 *El indicador Gaming y el botón Protegida muestran qué modo está activo y qué pestaña permanecerá despierta.*
 

@@ -16,6 +16,15 @@
 - Panel lateral con gráficas de CPU y RAM, estado de las pestañas, Gaming y suspensión manual de páginas inactivas.
 - Se evita reconstruir toda la interfaz al actualizar las gráficas. No se añade otro motor para el inicio o los ajustes.
 
+### Correcciones y ajustes
+
+- Las cajas de búsqueda vacías vuelven a mostrar el texto de ayuda. Las sugerencias dejan espacio para escribir y se cierran con Esc.
+- El botón de inicio conserva la web que estabas viendo y abre una nueva pestaña.
+- Al cambiar de tamaño, el vídeo ocupa el área disponible sin deformarse. La barra flotante se adapta a ventanas estrechas y recupera su tamaño al salir de pantalla completa.
+- Las gráficas y el reloj actualizan las zonas que han cambiado. Los botones de la ventana se integran en la barra de pestañas.
+
+[Ver las siete capturas de RIFT 0.5](docs/galeria.md)
+
 ### Comprobaciones
 
 Siete pruebas unitarias y una prueba de integración local con WebView2. Se han comprobado los cuatro temas, la carga de los cuatro iconos, la presencia de las gráficas, el acoplamiento, el doble clic, la ocultación de los controles y el cambio de tamaño del vídeo. Se revisó la reproducción real en una ventana flotante. No se ha medido el impacto en FPS ni se garantiza una reducción de memoria respecto a la versión 0.4.

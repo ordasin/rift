@@ -1,5 +1,50 @@
 # Cambios de RIFT
 
+## 0.6.0 · Hibernación, Vault, Ghost y Boost
+
+### Novedades
+
+- **Hibernar** descarga de la memoria las pestañas inactivas y las conserva en la barra. Quedan excluidas las protegidas, las que suenan y las que tienen descargas en curso. Es manual de forma predeterminada, con temporizador opcional de 30 o 60 minutos.
+- **RIFT Boost** activa Gaming, hiberna y minimiza con un botón.
+- **RIFT Vault** guarda grupos de pestañas en disco. Solo cierra las páginas cuando el grupo ya está guardado.
+- **RIFT Ghost** hace translúcida la ventana flotante y deja pasar los clics. Solo se activa si el atajo para salir, Ctrl + Alt + G, está libre. Ctrl + Alt + P pausa el vídeo desde otras aplicaciones. La rueda sobre la barra del vídeo flotante cambia su opacidad.
+- **YouTube Ultra Eco**, opcional, quita animaciones y previsualizaciones e intenta limitar la calidad a 720p, o a 480p en la ventana flotante.
+- **Pestañas fijadas:** hasta ocho, con clic derecho. Se conservan al cerrar RIFT, no se cierran por error y muestran el icono del sitio o su inicial.
+- **Línea de carga** bajo la barra de direcciones.
+- **Color de acento** a elegir. Los tonos muy oscuros se aclaran para que el texto se lea.
+- **Panel de ajustes** lateral por secciones, con interruptores, en lugar del menú desplegable.
+- Bordes suavizados en pestañas, botones, campos e interruptores. Esquinas más redondas y sin contorno gris en los accesos del inicio. En Windows 11, las ventanas tienen esquinas redondeadas y no muestran el filo del sistema.
+- Los iconos oscuros, como el de GitHub, llevan un fondo claro para distinguirse en la barra.
+- Las páginas empiezan a cargar sobre el color del tema en lugar de blanco. Una web de fondo blanco se sigue viendo blanca en cuanto se dibuja.
+- **Vídeo flotante:** se arrastra desde cualquier punto del vídeo, sin pausarlo. Ya no se pega a los bordes del monitor.
+- **Interfaz más fluida:** solo se redibuja la zona que cambia y el fondo del inicio se escala una vez por tamaño. En la prueba local, pasar el ratón por los accesos del inicio bajó de unos 84 ms a menos de 1 ms por dibujo.
+- Recuperación de pestañas tras un cierre inesperado y restauración opcional al abrir. Las páginas se cargan al seleccionarlas.
+
+### Correcciones y rendimiento
+
+- La interfaz se adapta mientras se estira la ventana. Antes esperaba a soltar el borde.
+- Las acciones se atienden al momento, sin esperar al siguiente evento de Windows.
+- Flotar un vídeo ya no despierta la pestaña vecina si está hibernada.
+- La ventana flotante recuerda posición, tamaño y opacidad. Si su monitor ya no está conectado, vuelve a la posición inicial.
+- Con RIFT minimizado, el monitor toma muestras cada 15 segundos en lugar de cada 5. La detección de juegos puede tardar ese tiempo.
+- La calidad se vuelve a aplicar cuando YouTube cambia de vídeo o termina un anuncio, sin consultas periódicas.
+- En modo Ghost se detiene la consulta periódica del ratón.
+
+### Comprobaciones
+
+Catorce pruebas unitarias y una prueba de integración con WebView2. En ventana real se comprobó la recuperación de pestañas, la hibernación, el paso de clics en Ghost, el límite de calidad (720p en la pestaña, 360p flotando un vídeo que no ofrecía 480p), las pestañas fijadas, la línea de carga, el panel de ajustes, el arrastre del vídeo flotante y el cambio de tamaño de la ventana. La tabla se midió antes de los últimos cambios visuales y de fluidez.
+
+Una medición por versión, mismo equipo, perfiles nuevos y las mismas cuatro páginas. Memoria privada de RIFT y WebView2:
+
+| Situación | 0.5 | 0.6 |
+| --- | ---: | ---: |
+| Cuatro páginas abiertas | 176 MiB | 183 MiB |
+| Tras «Suspender» (0.5) u «Hibernar» (0.6) | 276 MiB | 154 MiB |
+| Después, minimizado | 120 MiB | 38 MiB |
+| CPU minimizado, 10 segundos | 0,17 % | 0,06 % |
+
+El ahorro procede de hibernar. Con las mismas páginas activas, el consumo es similar. Son muestras breves y pueden variar. No se ha medido el impacto en FPS.
+
 ## 0.5.0 · Temas, rendimiento y reproductor compacto
 
 ### Interfaz e inicio

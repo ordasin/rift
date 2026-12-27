@@ -24,4 +24,31 @@
   `;
   document.head.append(s);
   window.dispatchEvent(new Event('resize'));
+  if (window.__riftDrag) return;
+  window.__riftDrag = true;
+  // Dragging the video moves the window. A plain click still plays or pauses.
+  let start = null, moved = false;
+  const controls = 'button,a,input,textarea,[role=slider],.ytp-chrome-bottom,.ytp-popup';
+  addEventListener('pointerdown', (e) => {
+    moved = false;
+    start = e.isTrusted && e.button === 0 && e.pointerType === 'mouse' &&
+      !document.fullscreenElement && document.querySelector('style[data-rift-mini]') &&
+      !e.target.closest?.(controls) ? e : null;
+  }, true);
+  addEventListener('pointerup', () => { start = null; }, true);
+  addEventListener('pointermove', (e) => {
+    if (!start || Math.hypot(e.screenX - start.screenX, e.screenY - start.screenY) < 5) return;
+    const target = start.target;
+    start = null;
+    if (!(e.buttons & 1)) return;
+    moved = true;
+    // Windows keeps the real release, so end YouTube's press-and-hold speed-up here.
+    target.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: e.pointerId }));
+    target.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    window.ipc?.postMessage('rift-drag');
+  }, true);
+  addEventListener('click', (e) => {
+    if (moved && e.isTrusted) { e.preventDefault(); e.stopImmediatePropagation(); }
+    moved = false;
+  }, true);
 })();

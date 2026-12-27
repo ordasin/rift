@@ -4,6 +4,8 @@ thread_local! {static MENU:RefCell<Vec<String>>=RefCell::default();}
 use windows_sys::Win32::Graphics::GdiPlus::*;
 thread_local! {
  static HOT: Cell<Option<usize>>=const{Cell::new(None)};
+ /// El usuario está moviendo un borde de la ventana.
+ static SIZING: Cell<bool>=const{Cell::new(false)};
  static DOWN: Cell<Option<usize>>=const{Cell::new(None)};
 }
 fn hit(x: i32, y: i32) -> Option<usize> {
@@ -44,6 +46,10 @@ unsafe fn hover(hwnd: HWND, next: Option<usize>) {
             Some(Protect) => "Mantener activa esta pestaña",
             Some(Pin) => "Mantener la ventana encima",
             Some(Game) => "Suspender pestañas inactivas",
+            Some(Boost) => "Activar Gaming, hibernar pestañas y minimizar",
+            Some(Hibernate) => "Descargar pestañas inactivas de la memoria",
+            Some(Suspend) => "Pausar pestañas inactivas",
+            Some(Vault) => "Guardar o abrir grupos de pestañas",
             Some(Submit) => "Buscar o navegar",
             _ => "Navegador",
         };
@@ -55,6 +61,9 @@ pub const BAR: i32 = 96;
 pub struct Scene {
     pub theme: usize,
     pub gaming: bool,
+    /// Filas de ajustes por índice de etiqueta. `None` es un encabezado de sección.
+    pub rows: std::collections::HashMap<usize, Option<settings::Side>>,
+    pub progress: u8,
     pub body: i32,
     pub icons: Vec<design::Picture>,
     pub samples: Vec<(f64, usize)>,
@@ -64,6 +73,8 @@ pub struct Scene {
     pub color: u32,
     pub home: bool,
     pub image: *mut GpImage,
+    /// Fondo ya escalado y su tamaño. Solo existe mientras se ve el inicio.
+    ready: Cell<(HBITMAP, i32, i32)>,
     pub labels: Vec<(RECT, String, i32, u32, u32, Action)>,
     pub bg: u32,
 }
@@ -108,6 +119,7 @@ pub unsafe fn wallpaper(path: Option<&std::path::Path>) {
             GdipDisposeImage(s.image);
             s.image = null_mut()
         }
+        DeleteObject(s.ready.take().0);
         if let Some(p) = path {
             GdipLoadImageFromFile(wide(&p.to_string_lossy()).as_ptr(), &mut s.image);
         }
@@ -161,6 +173,20 @@ unsafe fn navigation_icon(dc: HDC, r: &RECT, icon: &str, fg: u32, bg: u32) {
     }
     GdipDeleteGraphics(g);
 }
+/// Zona centrada de una imagen que llena un hueco sin deformarse.
+fn cover(iw: i32, ih: i32, w: i32, h: i32) -> (i32, i32) {
+    let scale = (w as f64 / iw as f64).max(h as f64 / ih as f64);
+    (
+        ((w as f64 / scale) as i32).clamp(1, iw),
+        ((h as f64 / scale) as i32).clamp(1, ih),
+    )
+}
+#[test]
+fn cover_keeps_ratio() {
+    assert_eq!(cover(1600, 900, 800, 450), (1600, 900));
+    assert_eq!(cover(1600, 900, 900, 900), (900, 900));
+    assert_eq!(cover(1000, 1000, 500, 250), (1000, 500));
+}
 impl Scene {
     pub fn add(
         &mut self,
@@ -173,7 +199,74 @@ impl Scene {
     ) {
         self.labels.push((r, label.into(), size, fg, bg, action))
     }
-    unsafe fn paint(&self, dc: HDC, bar_only: bool, side_only: bool) {
+    /// Escalar la imagen es lo más caro del inicio: se hace una vez por tamaño.
+    unsafe fn backdrop(&self, dc: HDC, w: i32, h: i32) {
+        let (mut bmp, mut bw, mut bh) = self.ready.get();
+        let sizing = SIZING.with(Cell::get) && !bmp.is_null();
+        let mem = CreateCompatibleDC(dc);
+        // Al abrir un panel basta con recortar el fondo que ya está listo.
+        let crop = bh == h && w < bw && !bmp.is_null();
+        if (bw, bh) != (w, h) && !sizing && !crop {
+            DeleteObject(bmp);
+            let screen = GetDC(null_mut());
+            bmp = CreateCompatibleBitmap(screen, w, h);
+            ReleaseDC(null_mut(), screen);
+            (bw, bh) = (w, h);
+            self.ready.set((bmp, w, h));
+            let old = SelectObject(mem, bmp);
+            let (mut a, mut b, mut g) = (0, 0, null_mut());
+            GdipGetImageWidth(self.image, &mut a);
+            GdipGetImageHeight(self.image, &mut b);
+            if a > 0 && b > 0 && GdipCreateFromHDC(mem, &mut g) == 0 {
+                let (x, y) = cover(a as i32, b as i32, w, h);
+                GdipDrawImageRectRectI(
+                    g,
+                    self.image,
+                    0,
+                    0,
+                    w,
+                    h,
+                    (a as i32 - x) / 2,
+                    (b as i32 - y) / 2,
+                    x,
+                    y,
+                    UnitPixel,
+                    null_mut(),
+                    0,
+                    null_mut(),
+                );
+                GdipDeleteGraphics(g);
+            }
+            SelectObject(mem, old);
+        }
+        let old = SelectObject(mem, bmp);
+        if bh == h && w <= bw {
+            BitBlt(dc, 0, BAR, w, h, mem, (bw - w) / 2, 0, SRCCOPY);
+        } else {
+            // Vista rápida mientras se arrastra el borde. Al soltarlo se rehace con calidad.
+            let (x, y) = cover(bw, bh, w, h);
+            SetStretchBltMode(dc, COLORONCOLOR);
+            StretchBlt(
+                dc,
+                0,
+                BAR,
+                w,
+                h,
+                mem,
+                (bw - x) / 2,
+                (bh - y) / 2,
+                x,
+                y,
+                SRCCOPY,
+            );
+        }
+        SelectObject(mem, old);
+        DeleteDC(mem);
+    }
+    /// Dibuja solo lo que toca `clip`: pasar el ratón por un botón no repinta el fondo.
+    unsafe fn paint(&self, dc: HDC, clip: &RECT) {
+        let bar_only = clip.bottom <= BAR;
+        let side_only = clip.left >= self.body;
         let w = self.width;
         let h = self.height;
         fill(dc, rect(0, 0, w, h), self.bg);
@@ -188,31 +281,11 @@ impl Scene {
             design::curves(dc, w, h)
         }
         if !side_only && !bar_only && self.home && !self.image.is_null() && h > BAR {
-            let (mut a, mut b, mut g) = (0, 0, null_mut());
-            GdipGetImageWidth(self.image, &mut a);
-            GdipGetImageHeight(self.image, &mut b);
-            if a > 0 && b > 0 && GdipCreateFromHDC(dc, &mut g) == 0 {
-                let scale = (w as f64 / a as f64).max((h - BAR) as f64 / b as f64);
-                let x = (w as f64 / scale) as i32;
-                let y = ((h - BAR) as f64 / scale) as i32;
-                GdipDrawImageRectRectI(
-                    g,
-                    self.image,
-                    0,
-                    BAR,
-                    w,
-                    h - BAR,
-                    (a as i32 - x) / 2,
-                    (b as i32 - y) / 2,
-                    x,
-                    y,
-                    UnitPixel,
-                    null_mut(),
-                    0,
-                    null_mut(),
-                );
-                GdipDeleteGraphics(g);
-            }
+            self.backdrop(dc, w, h - BAR);
+        }
+        if self.progress > 0 && !self.home {
+            let done = self.width * self.progress as i32 / 100;
+            fill(dc, rect(0, BAR - 3, done, 3), self.color);
         }
         SetBkMode(dc, TRANSPARENT as _);
         let mut fonts = std::collections::HashMap::new();
@@ -233,6 +306,13 @@ impl Scene {
             wide("Segoe MDL2 Assets").as_ptr(),
         );
         for (i, (r, label, size, fg, base, action)) in self.labels.iter().enumerate() {
+            if r.left >= clip.right
+                || r.right <= clip.left
+                || r.top >= clip.bottom
+                || r.bottom <= clip.top
+            {
+                continue;
+            }
             let over = HOT.with(Cell::get) == Some(i)
                 && !matches!(action, Focus | Search)
                 && !matches!(action, NoneOp);
@@ -263,38 +343,31 @@ impl Scene {
                 matches!(action,Select(n) if r.top==4 &&self.tabs.get(n).is_some_and(|t|t.2));
             let shortcut = matches!(action, Go(_)) && r.bottom - r.top >= 60;
             if *bg != 0 {
-                let brush = CreateSolidBrush(rgb(*bg));
-                let old = SelectObject(dc, brush);
-                let edge = selected || shortcut || matches!(action, Search | Focus | Panel(2));
-                let stroke = CreatePen(
-                    PS_SOLID,
-                    1,
-                    rgb(if selected {
-                        self.color
-                    } else if matches!(action, Focus | Search) {
-                        0x98989e
-                    } else {
-                        0x47474e
-                    }),
-                );
-                let pen = SelectObject(
-                    dc,
-                    if edge {
-                        stroke
-                    } else {
-                        GetStockObject(NULL_PEN)
-                    },
-                );
-                let curve = if matches!(action, Focus | Search) {
-                    38
+                let field = matches!(action, Focus | Search);
+                let edge = selected || field;
+                let stroke = if selected {
+                    self.color
                 } else {
-                    14
+                    0x98989e
                 };
-                RoundRect(dc, r.left, r.top, r.right, r.bottom, curve, curve);
-                SelectObject(dc, pen);
-                SelectObject(dc, old);
-                DeleteObject(brush);
-                DeleteObject(stroke);
+                // Los paneles laterales llegan hasta el borde de la ventana.
+                if r.bottom - r.top > 300 {
+                    fill(dc, *r, *bg);
+                } else {
+                    design::round(
+                        dc,
+                        *r,
+                        if field {
+                            19.
+                        } else if shortcut {
+                            18.
+                        } else {
+                            12.
+                        },
+                        *bg,
+                        edge.then_some(stroke),
+                    );
+                }
             }
             if let Chart(ram) = action {
                 design::graph(dc, *r, &self.samples, *ram, self.color);
@@ -331,7 +404,13 @@ impl Scene {
                 area.top += 40;
             }
             if let Select(n) = action {
-                if r.top == 4 {
+                if r.top == 4 && r.right - r.left < 50 {
+                    if let Some(pic) = self.tabs.get(n).and_then(|t| t.0.as_ref()) {
+                        pic.draw(dc, r.left + 9, r.top + 9, 18);
+                        SelectObject(dc, old);
+                        continue;
+                    }
+                } else if r.top == 4 {
                     align = DT_LEFT;
                     area.left += 10;
                     area.right -= 28;
@@ -354,22 +433,33 @@ impl Scene {
                     }
                 }
             }
-            if matches!(action, Game) && r.top == 6 {
-                let x = r.right - 42;
-                let y = r.top + 7;
-                let br = CreateSolidBrush(rgb(if self.gaming { self.color } else { 0x53535a }));
-                let old_br = SelectObject(dc, br);
-                let old_pen = SelectObject(dc, GetStockObject(NULL_PEN));
-                RoundRect(dc, x, y, x + 36, y + 19, 19, 19);
-                SelectObject(dc, GetStockObject(WHITE_BRUSH));
-                if self.gaming && self.theme == 3 {
-                    SelectObject(dc, GetStockObject(BLACK_BRUSH));
+            if let Some(side) = self.rows.get(&i) {
+                align = DT_LEFT;
+                area.left += if side.is_some() { 9 } else { 0 };
+                match side {
+                    Some(settings::Side::Switch(on)) => {
+                        design::switch(dc, r.right - 46, r.top + 7, *on, self.color);
+                        area.right -= 50;
+                    }
+                    Some(settings::Side::Value(v)) => {
+                        let mut b = *r;
+                        b.right -= 12;
+                        SetTextColor(dc, rgb(0xbcbcc8));
+                        DrawTextW(
+                            dc,
+                            wide(v).as_ptr(),
+                            -1,
+                            &mut b,
+                            DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                        );
+                        SetTextColor(dc, rgb(*fg));
+                        area.right -= 14 + 8 * v.chars().count() as i32;
+                    }
+                    None => {}
                 }
-                let dx = if self.gaming { 18 } else { 3 };
-                Ellipse(dc, x + dx, y + 3, x + dx + 14, y + 16);
-                SelectObject(dc, old_br);
-                SelectObject(dc, old_pen);
-                DeleteObject(br);
+            }
+            if matches!(action, Game) && r.top == 6 {
+                design::switch(dc, r.right - 42, r.top + 7, self.gaming, self.color);
                 area.right -= 39;
             }
             DrawTextW(
@@ -403,19 +493,18 @@ pub unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             let mut ps = PAINTSTRUCT::default();
             let dc = BeginPaint(hwnd, &mut ps);
             SCENE.with_borrow(|s| {
-                let h = if ps.rcPaint.bottom > BAR {
-                    s.height
-                } else {
-                    BAR
-                };
-                if s.width <= 0 || h <= 0 {
+                let r = &ps.rcPaint;
+                let (w, h) = (r.right - r.left, r.bottom - r.top);
+                if w <= 0 || h <= 0 || s.width <= 0 {
                     return;
                 }
                 let buf = CreateCompatibleDC(dc);
-                let bmp = CreateCompatibleBitmap(dc, s.width, h);
+                let bmp = CreateCompatibleBitmap(dc, w, h);
                 let old = SelectObject(buf, bmp);
-                s.paint(buf, h == BAR,ps.rcPaint.left>=s.body);
-                BitBlt(dc, 0, 0, s.width, h, buf, 0, 0, SRCCOPY);
+                SetViewportOrgEx(buf, -r.left, -r.top, null_mut());
+                s.paint(buf, r);
+                SetViewportOrgEx(buf, 0, 0, null_mut());
+                BitBlt(dc, r.left, r.top, w, h, buf, 0, 0, SRCCOPY);
                 SelectObject(buf, old);
                 DeleteObject(bmp);
                 DeleteDC(buf);
@@ -433,7 +522,30 @@ pub unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             0
         }
         WM_SIZE => {
-            queue(Action::Layout);
+            if !(SIZING.with(Cell::get) && live_layout()) {
+                queue(Action::Layout);
+            }
+            0
+        }
+        WM_ENTERSIZEMOVE | WM_EXITSIZEMOVE => {
+            SIZING.with(|v| v.set(msg == WM_ENTERSIZEMOVE));
+            InvalidateRect(hwnd, null_mut(), 0);
+            0
+        }
+        WM_MOUSEWHEEL => {
+            queue(Scroll(if (wp >> 16) as i16 > 0 { -3 } else { 3 }));
+            0
+        }
+        WM_RBUTTONUP => {
+            if let Some(i) = hit(lp as i16 as i32, (lp >> 16) as i16 as i32) {
+                SCENE.with_borrow(|s| {
+                    if let Select(n) | Close(n) = &s.labels[i].5 {
+                        if s.labels[i].0.top < 44 {
+                            queue(TabMenu(*n));
+                        }
+                    }
+                });
+            }
             0
         }
         WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP => {

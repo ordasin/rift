@@ -1,6 +1,26 @@
-# RIFT 0.5 en imágenes
+# RIFT en imágenes
 
-[Volver al manual](../README.md) · [Descargar RIFT 0.5](https://github.com/ordasin/rift/releases/tag/v0.5.0) · [Registro de cambios](../CHANGELOG.md)
+[Volver al manual](../README.md) · [Descargar RIFT 0.6](https://github.com/ordasin/rift/releases/tag/v0.6.0) · [Registro de cambios](../CHANGELOG.md)
+
+## Novedades de la 0.6
+
+### Inicio con pestañas fijadas
+
+![Inicio de RIFT 0.6 con tres pestañas fijadas](inicio06.png)
+
+### Panel de ajustes
+
+![Ajustes por secciones con interruptores](ajustes06.png)
+
+### Rendimiento, hibernación y RIFT Boost
+
+![Panel de rendimiento con pestañas hibernadas](panel06.png)
+
+### Línea de carga
+
+![Línea de carga bajo la barra de direcciones](carga06.png)
+
+Las capturas siguientes son de la 0.5. Los temas se conservan, pero algunos botones y esquinas han cambiado.
 
 ## Carbon
 
@@ -36,7 +56,7 @@ RIFT busca coincidencias en los accesos rápidos, el historial y los favoritos. 
 
 ## Vídeo flotante
 
-Pulsa **Flotar** en una página de vídeo de YouTube. Al mover el ratón sobre la ventana reaparece la barra de RIFT. Puedes arrastrarla por el centro, cambiar el tamaño desde las esquinas o volver a la pestaña.
+Pulsa **Flotar** en una página de vídeo de YouTube. Al mover el ratón sobre la ventana reaparece la barra de RIFT. Puedes arrastrar el vídeo desde cualquier punto, cambiar el tamaño desde los bordes o volver a la pestaña.
 
 ![Vídeo en reproducción en la ventana flotante sin marco](flotante05.png)
 

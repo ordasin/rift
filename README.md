@@ -4,9 +4,30 @@
 
 RIFT es un navegador experimental escrito en Rust para quienes quieren consultar una guía, mantener música de fondo o tener varias pestañas abiertas mientras juegan. Su función principal es **suspender las páginas ocultas y dejar que el usuario elija cuáles deben seguir activas**.
 
-[Descargar RIFT 0.5 para Windows x64](https://github.com/ordasin/rift/releases/download/v0.5.0/RIFT-0.5.exe) · [Notas de la versión](https://github.com/ordasin/rift/releases/tag/v0.5.0) · [Informar de un problema](https://github.com/ordasin/rift/issues)
+[Descargar RIFT 0.6 para Windows x64](https://github.com/ordasin/rift/releases/download/v0.6.0/RIFT-0.6.exe) · [Notas de la versión](https://github.com/ordasin/rift/releases/tag/v0.6.0) · [Informar de un problema](https://github.com/ordasin/rift/issues)
 
-[Ver las siete capturas de la versión 0.5](docs/galeria.md) · [Novedades y correcciones](CHANGELOG.md)
+[Ver las capturas de RIFT](docs/galeria.md) · [Novedades y correcciones](CHANGELOG.md)
+
+## Novedades de la 0.6: menos memoria mientras juegas
+
+![Panel de rendimiento con pestañas hibernadas y RIFT Boost](docs/panel06.png)
+
+| Función | Qué hace | Dónde está |
+| --- | --- | --- |
+| **Hibernar** | Descarga de la memoria las pestañas inactivas. Se conservan en la barra con ☾ y se recargan al seleccionarlas. | Panel de rendimiento o **⚙** |
+| **RIFT Boost** | Activa Gaming, hiberna las pestañas inactivas y minimiza RIFT. | Botón inferior del panel |
+| **RIFT Vault** | Guarda en disco las pestañas abiertas como grupo y las cierra. Al abrir el grupo solo se carga la pestaña seleccionada. | Panel o **⚙** |
+| **RIFT Ghost** | Vuelve translúcida la ventana flotante y deja que los clics la atraviesen. | Ctrl + Alt + G o el botón con forma de ojo |
+| **YouTube Ultra Eco** | Quita animaciones y previsualizaciones, y pide como máximo 720p, o 480p en la ventana flotante. Desactivado de forma predeterminada. | **⚙** |
+| **Pestañas fijadas** | Hasta 8 pestañas compactas al principio de la barra. Se conservan al cerrar RIFT y no se cargan hasta que las eliges. | Clic derecho en la pestaña |
+| **Línea de carga** | Indica que la página se está cargando. Avanza por etapas, no mide un porcentaje exacto. | Bajo la barra de direcciones |
+| **Panel de ajustes** | Reúne las opciones por secciones, con interruptores. Se recorre con la rueda o las flechas. | **⚙** o Ctrl + coma |
+| **Color del tema** | Cambia el color de acento. Los tonos muy oscuros se aclaran para que se lean. Elegir un tema recupera su color. | Personalizar |
+| **Recuperación** | Tras un cierre inesperado devuelve las pestañas sin cargarlas. Opcionalmente, también al abrir RIFT con normalidad. | Automática o **⚙** |
+
+Hibernar equivale a cerrar la página: **se pierde lo escrito en formularios sin enviar**. RIFT excluye las pestañas protegidas, las que suenan y las que tienen descargas en curso. De forma predeterminada solo se hiberna a mano. En **⚙** puedes hacerlo tras 30 o 60 minutos.
+
+![Panel de ajustes por secciones](docs/ajustes06.png)
 
 ## Cuatro temas nativos
 
@@ -30,7 +51,7 @@ Pulsa **Personalizar** en la esquina inferior derecha de una pestaña nueva. El 
 
 ## Primeros pasos
 
-1. Necesitas Windows x64 y [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). Si ya tienes el runtime, basta con descargar y ejecutar **RIFT-0.5.exe**. El binario es experimental y no está firmado.
+1. Necesitas Windows x64 y [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). Si ya tienes el runtime, basta con descargar y ejecutar **RIFT-0.6.exe**. El binario es experimental y no está firmado.
 2. Escribe una dirección o busca con DuckDuckGo. El inicio incluye accesos a Discord, YouTube, Twitch y Steam.
 3. En una pestaña que deba seguir funcionando, pulsa **Proteger**. Es recomendable para llamadas, descargas y formularios importantes.
 4. Activa **Gaming** o abre un juego reconocido. Las pestañas que WebView2 consiga suspender mostrarán **Zz**. Selecciona una para reanudarla.
@@ -39,7 +60,7 @@ Pulsa **Personalizar** en la esquina inferior derecha de una pestaña nueva. El 
 Puedes contrastar el archivo descargado con la huella SHA-256 publicada en las notas de versión mediante PowerShell.
 
 ~~~powershell
-Get-FileHash .\RIFT-0.5.exe -Algorithm SHA256
+Get-FileHash .\RIFT-0.6.exe -Algorithm SHA256
 ~~~
 
 ## YouTube en una ventana flotante
@@ -49,15 +70,16 @@ Get-FileHash .\RIFT-0.5.exe -Algorithm SHA256
 *Captura de la prueba con [Silent Heavy Rain on a Cottage](https://www.youtube.com/watch?v=PR4rPb_MTOs), de Josu Relax. La barra de RIFT se ha ocultado y quedan visibles los controles del vídeo.*
 
 1. Abre un vídeo en la web de escritorio de YouTube y pulsa **Flotar** en la barra superior.
-2. La ventana se abre encima de las demás. Mueve el ratón sobre el vídeo para mostrar la barra. Arrastra su zona central para mover la ventana y cualquier borde para cambiar el tamaño. Cerca de una esquina se ajusta al escritorio. El vídeo conserva su proporción. Si la ventana tiene otra forma, pueden aparecer bandas negras.
+2. La ventana se abre encima de las demás. Arrastra el vídeo desde cualquier punto para llevar la ventana donde quieras. Un clic sin mover sigue pausando o reanudando. Arrastra un borde para cambiar el tamaño. Mueve el ratón sobre el vídeo para mostrar la barra. El vídeo conserva su proporción. Si la ventana tiene otra forma, pueden aparecer bandas negras.
 3. La chincheta alterna la fijación. La barra incluye reproducción y pausa, volumen −/+, pantalla completa, regreso a la pestaña y cierre. Se oculta tras unos dos segundos sin movimiento. Haz doble clic en el centro de la barra para ampliar o restaurar. Puedes minimizar RIFT y seguir usando otras aplicaciones.
-4. La flecha de retorno, **Volver** o la X del minirreproductor devuelven la misma vista a su pestaña. Mientras el vídeo está separado, la X de la ventana principal minimiza RIFT. Devuelve el vídeo para salir por completo.
+4. Gira la rueda del ratón sobre la barra para ajustar la opacidad. **Ctrl + Alt + G** activa Ghost y el mismo atajo lo desactiva. **Ctrl + Alt + P** pausa o reanuda desde cualquier aplicación. RIFT recuerda la posición y el tamaño.
+5. La flecha de retorno, **Volver** o la X del minirreproductor devuelven la misma vista a su pestaña. Mientras el vídeo está separado, la X de la ventana principal minimiza RIFT. Devuelve el vídeo para salir por completo.
 
 Se admite una ventana flotante a la vez en páginas de vídeo de escritorio de YouTube (ruta /watch). RIFT mueve la vista de WebView2 existente a otra ventana de Windows. Shorts, reproductores insertados y otras plataformas quedan fuera de esta función. La posición superior puede no funcionar sobre juegos en pantalla completa exclusiva.
 
-**YouTube Eco** se activa de forma predeterminada. Oculta el efecto ambiental, las recomendaciones laterales y los comentarios en las páginas compatibles. Pulsa **Eco · ON** para recuperar la vista completa o cambia la opción en **⚙**. RIFT no modifica la resolución elegida por el reproductor. El resultado depende del vídeo, de la GPU y de la calidad automática de YouTube. Los cambios en la estructura de YouTube pueden afectar a estas funciones.
+**YouTube Eco** se activa de forma predeterminada. Oculta el efecto ambiental, las recomendaciones laterales y los comentarios en las páginas compatibles. Pulsa **Eco · ON** para recuperar la vista completa o cambia la opción en **⚙**. Este modo no modifica la resolución elegida por el reproductor. **Ultra Eco** sí intenta limitarla mediante funciones de YouTube sin documentar, que pueden dejar de funcionar. El resultado depende del vídeo, de la GPU y de la calidad automática de YouTube. Los cambios en la estructura de YouTube pueden afectar a estas funciones.
 
-[Consultar novedades, correcciones y pruebas de la versión 0.5.0](CHANGELOG.md)
+[Consultar novedades, correcciones y pruebas de la versión 0.6.0](CHANGELOG.md)
 
 ## Cómo administra los recursos
 
@@ -100,25 +122,28 @@ Desactiva la detección en **⚙ → Detectar juegos automáticamente**. Pulsar 
 | Ctrl + B / Ctrl + H | Ver favoritos / historial |
 | Ctrl + J | Abrir las descargas de WebView2 |
 | Ctrl + coma | Abrir ajustes |
+| Ctrl + Alt + G | Activar o desactivar Ghost, con el vídeo flotante abierto |
+| Ctrl + Alt + P | Pausar o reanudar el vídeo flotante |
 
 Usa **⚙** para abrir los ajustes, gestionar el historial, mostrar el monitor y acceder a Personalizar. El botón de inicio abre una pestaña nueva cuando estás en una web.
 
 ## Privacidad y almacenamiento
 
-RIFT 0.5 conserva la carpeta de 0.2 para mantener los datos de quienes actualicen. Abre **%LOCALAPPDATA%\Rift\0.2** en el Explorador de Windows. Evita ejecutar ambas versiones a la vez.
+RIFT 0.6 conserva la carpeta de 0.2 para mantener los datos de quienes actualicen. Abre **%LOCALAPPDATA%\Rift\0.2** en el Explorador de Windows. Evita ejecutar ambas versiones a la vez.
 
 | Archivo o carpeta | Contenido |
 | --- | --- |
-| state.json | Preferencias, favoritos e historial en texto claro. Incluye hasta 200 direcciones únicas. |
+| state.json | Preferencias, favoritos, historial, pestañas fijadas y grupos de Vault en texto claro. El historial incluye hasta 200 direcciones únicas. |
+| session.json | Pestañas abiertas, para recuperarlas tras un cierre inesperado. Se borra al salir con normalidad, salvo que actives la restauración. No se escribe si el historial está desactivado. |
 | Profile | Datos administrados por WebView2, como cookies, caché y sesiones. |
 | juegos.txt | Lista adicional de procesos de juegos. |
 | fondo.png | Imagen opcional que puedes seleccionar en los ajustes. |
 
-Desactivar el historial detiene el registro de nuevas direcciones. Borrar el historial de RIFT conserva las cookies y los datos de WebView2. El filtro de anuncios usa una [lista local de dominios](src/engine.rs) y tiene cobertura limitada. Si interfiere con un sitio, desactívalo en ajustes y recarga.
+Desactivar el historial detiene el registro de nuevas direcciones. Borrar el historial de RIFT conserva las pestañas fijadas, los grupos de Vault, las cookies y los datos de WebView2. El filtro de anuncios usa una [lista local de dominios](src/engine.rs) y tiene cobertura limitada. Si interfiere con un sitio, desactívalo en ajustes y recarga.
 
 ## Cómo interpretar el consumo
 
-El monitor toma muestras cada cinco segundos. **MiB priv.** estima la RAM física privada de RIFT y sus procesos descendientes de WebView2. El menú muestra también la suma de los conjuntos de trabajo, que puede contabilizar memoria compartida varias veces. La CPU se calcula respecto a los procesadores lógicos disponibles. La memoria dedicada de vídeo queda fuera de esta medición.
+El monitor toma muestras cada cinco segundos. **MiB priv.** estima la RAM física privada de RIFT y sus procesos descendientes de WebView2. El panel de ajustes muestra también la suma de los conjuntos de trabajo, que puede contabilizar memoria compartida varias veces. La CPU se calcula respecto a los procesadores lógicos disponibles. La memoria dedicada de vídeo queda fuera de esta medición.
 
 En una comparación local de la versión 0.3 en la portada de YouTube con perfiles nuevos, la última muestra indicó **284 MiB privados con los ajustes normales del motor y 255 MiB con los ajustes de ahorro**. La suma de los conjuntos de trabajo fue de 683 y 660 MiB, respectivamente. Son observaciones de una prueba breve en un equipo. No se midieron vídeos en reproducción, sesiones iniciadas ni FPS en juegos. El consumo de CPU durante la carga fue variable.
 
@@ -127,8 +152,8 @@ En una comparación local de la versión 0.3 en la portada de YouTube con perfil
 Ejecuta cada variante por separado en una carpeta con permiso de escritura. Cada prueba abre la portada de YouTube con un perfil temporal, registra muestras cada tres segundos y se cierra. La primera fila corresponde al estado previo a la navegación. Los registros se amplían en cada ejecución y los perfiles de prueba quedan en la carpeta temporal de Windows.
 
 ~~~powershell
-Start-Process .\RIFT-0.5.exe -ArgumentList '--base' -Wait
-Start-Process .\RIFT-0.5.exe -ArgumentList '--bench' -Wait
+Start-Process .\RIFT-0.6.exe -ArgumentList '--base' -Wait
+Start-Process .\RIFT-0.6.exe -ArgumentList '--bench' -Wait
 Get-Content .\base.log, .\eco.log
 ~~~
 
@@ -145,7 +170,9 @@ RIFT usa el motor de Microsoft Edge WebView2, basado en Chromium. Rust gestiona 
 | [ui.rs](src/ui.rs) | Dibujo con GDI y GDI+, iconos, ratón y menús. |
 | [engine.rs](src/engine.rs) | Eventos de WebView2, filtro de solicitudes, audio, descargas y suspensión. |
 | [mini.rs](src/mini.rs) y [mini.js](src/mini.js) | Ventana flotante, ajuste de tamaño y presentación del vídeo. |
-| [video.js](src/video.js) | Estilos reversibles de YouTube Eco. |
+| [video.js](src/video.js) | Estilos reversibles de YouTube Eco y Ultra Eco, y límite de calidad. |
+| [session.rs](src/session.rs) | Hibernación, Vault y recuperación de pestañas. |
+| [settings.rs](src/settings.rs) | Panel lateral de ajustes. |
 | [perf.rs](src/perf.rs) | Medición de memoria y CPU, presión de memoria y detección de juegos. |
 | [build.rs](build.rs) y [rift.rc](rift.rc) | Integración del icono de Windows en el ejecutable. |
 
@@ -162,7 +189,7 @@ $p = Start-Process .\target\release\rift.exe -ArgumentList '--smoke' -Wait -Pass
 $p.ExitCode
 ~~~
 
-Las pruebas unitarias cubren navegación, reglas de suspensión, historial, favoritos y coincidencia de dominios. La prueba de integración utiliza una página local efímera y un perfil aislado. Comprueba el buscador, la gestión de pestañas, el filtro, la suspensión y reanudación, , la apertura del gestor de descargas, la separación de la vista web, la fijación, tres tamaños de ventana y el regreso a la pestaña. El código de salida 0 indica éxito y 42 indica que se agotó el tiempo.
+Las pruebas unitarias cubren navegación, reglas de suspensión, historial, favoritos y coincidencia de dominios. La prueba de integración utiliza una página local efímera y un perfil aislado. Comprueba el buscador, la gestión de pestañas, el filtro, la suspensión y reanudación, la apertura del gestor de descargas, la separación de la vista web, la fijación, tres tamaños de ventana, el estilo de Ghost, el regreso a la pestaña, la hibernación, Vault y el archivo de sesión. El código de salida 0 indica éxito y 42 indica que se agotó el tiempo.
 
 ## Informar de errores
 

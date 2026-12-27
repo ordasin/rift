@@ -113,6 +113,34 @@ pub unsafe fn attach(v: &WebView, id: usize, filter: Rc<Filter>) -> windows::cor
             &mut token,
         );
     }
+    // Una pestaña con descargas en curso no se puede hibernar.
+    if let Ok(w4) = web.cast::<ICoreWebView2_4>() {
+        let _ = w4.add_DownloadStarting(
+            &DownloadStartingEventHandler::create(Box::new(move |_, args| {
+                if let Some(a) = args {
+                    let active = Cell::new(true);
+                    let mut t = 0;
+                    a.DownloadOperation()?.add_StateChanged(
+                        &StateChangedEventHandler::create(Box::new(move |op, _| {
+                            if let Some(op) = op {
+                                let mut state = COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS;
+                                op.State(&mut state)?;
+                                let running = state == COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS;
+                                if active.replace(running) != running {
+                                    queue(Download(id, running));
+                                }
+                            }
+                            Ok(())
+                        })),
+                        &mut t,
+                    )?;
+                    queue(Download(id, true));
+                }
+                Ok(())
+            })),
+            &mut token,
+        );
+    }
     web.add_ContainsFullScreenElementChanged(
         &ContainsFullScreenElementChangedEventHandler::create(Box::new(move |source, _| {
             if let Some(source) = source {
@@ -124,6 +152,22 @@ pub unsafe fn attach(v: &WebView, id: usize, filter: Rc<Filter>) -> windows::cor
         })),
         &mut token,
     )?;
+    web.add_ContentLoading(
+        &ContentLoadingEventHandler::create(Box::new(move |_, _| {
+            queue(Loading(id, 70));
+            Ok(())
+        })),
+        &mut token,
+    )?;
+    if let Ok(w2) = web.cast::<ICoreWebView2_2>() {
+        w2.add_DOMContentLoaded(
+            &DOMContentLoadedEventHandler::create(Box::new(move |_, _| {
+                queue(Loading(id, 85));
+                Ok(())
+            })),
+            &mut token,
+        )?;
+    }
     web.add_SourceChanged(
         &SourceChangedEventHandler::create(Box::new(move |_, _| {
             queue(Action::Changed(id));
@@ -165,6 +209,17 @@ pub unsafe fn attach(v: &WebView, id: usize, filter: Rc<Filter>) -> windows::cor
         &mut token,
     )?;
     Ok(())
+}
+/// Oscuro hasta que llega el documento. Después, blanco: muchas webs sin fondo propio lo dan por hecho.
+pub unsafe fn backdrop(v: &WebView, color: u32) {
+    if let Ok(c) = v.controller().cast::<ICoreWebView2Controller2>() {
+        let _ = c.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR {
+            A: 255,
+            R: (color >> 16) as u8,
+            G: (color >> 8) as u8,
+            B: color as u8,
+        });
+    }
 }
 pub unsafe fn pause(v: &WebView, id: usize) -> bool {
     let Ok(audio) = v.webview().cast::<ICoreWebView2_8>() else {
@@ -210,7 +265,7 @@ pub unsafe fn directions(v: &WebView) -> (bool, bool) {
     let _ = web.CanGoForward(&mut b);
     (a.as_bool(), b.as_bool())
 }
-/// Apply only to the desktop watch page. Never change playback, codecs or quality.
+/// Desktop watch page.
 pub fn watch(url: &str) -> bool {
     Url::parse(url).is_ok_and(|u| {
         u.scheme() == "https"
@@ -219,13 +274,17 @@ pub fn watch(url: &str) -> bool {
     })
 }
 
-pub fn video_mode(v: &WebView, enabled: bool) {
-    let code = if enabled {
-        include_str!("video.js")
-    } else {
-        "document.querySelector('style[data-rift-video]')?.remove()"
-    };
-    let _ = v.evaluate_script(code);
+pub fn youtube(url: &str) -> bool {
+    Url::parse(url).is_ok_and(|u| {
+        u.scheme() == "https" && matches!(u.host_str(), Some("www.youtube.com" | "youtube.com"))
+    })
+}
+pub fn video_mode(v: &WebView, eco: bool, ultra: bool, cap: u32) {
+    let options = json!({"eco":eco,"ultra":ultra,"cap":cap});
+    let _ = v.evaluate_script(&format!(
+        "{}({options})",
+        include_str!("video.js").trim_end()
+    ));
 }
 
 #[test]

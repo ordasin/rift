@@ -4,20 +4,26 @@ thread_local! {
  static PLAYER:RefCell<std::rc::Weak<WebView>>=RefCell::default();
  static TOOL:Cell<HWND>=const{Cell::new(null_mut())};
  static PREV:Cell<Option<RECT>>=const{Cell::new(None)};
+ static GHOST:Cell<bool>=const{Cell::new(false)};
+ static HOTKEY:Cell<bool>=const{Cell::new(false)};
+ /// Pestaña que ocupa la ventana flotante.
+ static OWNER:Cell<Option<usize>>=const{Cell::new(None)};
  static LAST:Cell<(i32,i32,u8)>=const{Cell::new((-1,-1,0))};
 }
 pub struct Mini {
     pub hwnd: HWND,
     pub tab: Tab,
     pub index: usize,
+    /// Se añadió una pestaña vacía para no despertar a la vecina hibernada.
+    blank: bool,
 }
 const M: i32 = 5;
 fn button(w: i32, x: i32) -> i32 {
-    let d = (w / 8).clamp(24, 36);
+    let d = (w / 10).clamp(21, 36);
     if x < 4 * d {
         x / d
-    } else if x >= w - 3 * d {
-        4 + (x - (w - 3 * d)) / d
+    } else if x >= w - 4 * d {
+        4 + (x - (w - 4 * d)) / d
     } else {
         -1
     }
@@ -25,10 +31,10 @@ fn button(w: i32, x: i32) -> i32 {
 #[test]
 fn compact_controls() {
     for w in [210, 280, 464, 900] {
-        let d = (w / 8).clamp(24, 36);
+        let d = (w / 10).clamp(21, 36);
         assert_eq!(button(w, 5), 0);
         assert_eq!(button(w, 4 * d + 1), -1);
-        assert_eq!(button(w, w - 5), 6)
+        assert_eq!(button(w, w - 5), 7)
     }
 }
 unsafe fn eval(js: &str) {
@@ -58,6 +64,32 @@ pub unsafe fn full(hwnd: HWND) {
         r.right - r.left,
         r.bottom - r.top,
         SWP_NOZORDER | SWP_FRAMECHANGED,
+    );
+}
+/// La página avisa de que se arrastra el vídeo y Windows mueve la ventana.
+pub unsafe fn drag(id: usize) {
+    let hwnd = window();
+    let button = if GetSystemMetrics(SM_SWAPBUTTON) != 0 {
+        VK_RBUTTON
+    } else {
+        VK_LBUTTON
+    };
+    // Si el botón ya se soltó, la ventana se quedaría pegada al ratón.
+    if hwnd.is_null()
+        || OWNER.with(Cell::get) != Some(id)
+        || PREV.with(Cell::get).is_some()
+        || GetAsyncKeyState(button as i32) >= 0
+    {
+        return;
+    }
+    let mut p = POINT::default();
+    GetCursorPos(&mut p);
+    ReleaseCapture();
+    PostMessageW(
+        hwnd,
+        WM_NCLBUTTONDOWN,
+        HTCAPTION as usize,
+        ((p.y as i16 as isize) << 16) | (p.x as u16 as isize),
     );
 }
 unsafe fn tool(hwnd: HWND, visible: bool) {
@@ -110,7 +142,7 @@ unsafe extern "system" fn toolbar(t: HWND, msg: u32, wp: usize, lp: isize) -> is
             );
             let old = SelectObject(dc, f);
             SetBkMode(dc, TRANSPARENT as _);
-            let d = (r.right / 8).clamp(24, 36);
+            let d = (r.right / 10).clamp(21, 36);
             let pinned = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0;
             for (n, label) in [
                 "\u{e768}\u{e769}",
@@ -118,6 +150,7 @@ unsafe extern "system" fn toolbar(t: HWND, msg: u32, wp: usize, lp: isize) -> is
                 "\u{e710}",
                 "\u{e740}",
                 if pinned { "\u{e718}" } else { "\u{e77a}" },
+                "\u{e7b3}",
                 "\u{e8a7}",
                 "\u{e711}",
             ]
@@ -128,7 +161,7 @@ unsafe extern "system" fn toolbar(t: HWND, msg: u32, wp: usize, lp: isize) -> is
                     if n < 4 {
                         n as i32 * d
                     } else {
-                        r.right - (7 - n as i32) * d
+                        r.right - (8 - n as i32) * d
                     },
                     0,
                     d,
@@ -153,7 +186,7 @@ unsafe extern "system" fn toolbar(t: HWND, msg: u32, wp: usize, lp: isize) -> is
             if r.right > 365 {
                 let namefont = font(13);
                 SelectObject(dc, namefont);
-                let mut a = rect(4 * d, 0, r.right - 7 * d, 34);
+                let mut a = rect(4 * d, 0, r.right - 8 * d, 34);
                 SetTextColor(dc, rgb(0xbebec9));
                 DrawTextW(
                     dc,
@@ -182,6 +215,10 @@ unsafe extern "system" fn toolbar(t: HWND, msg: u32, wp: usize, lp: isize) -> is
             }
             0
         }
+        WM_MOUSEWHEEL => {
+            queue(Alpha(if (wp >> 16) as i16 > 0 { 10 } else { -10 }));
+            0
+        }
         WM_LBUTTONDBLCLK => {
             full(hwnd);
             0
@@ -196,7 +233,8 @@ unsafe extern "system" fn toolbar(t: HWND, msg: u32, wp: usize, lp: isize) -> is
                     toggle_pin(hwnd);
                     InvalidateRect(t, null_mut(), 0);
                 }
-                5 | 6 => queue(Dock),
+                5 => queue(Ghost),
+                6 | 7 => queue(Dock),
                 _ => {}
             }
             0
@@ -220,29 +258,13 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
             (*(lp as *mut MINMAXINFO)).ptMinTrackSize = POINT { x: 220, y: 146 };
             0
         }
-        WM_MOVING if PREV.with(Cell::get).is_none() => {
-            let r = &mut *(lp as *mut RECT);
-            let mut m = MONITORINFO::default();
-            m.cbSize = size_of::<MONITORINFO>() as _;
-            if GetMonitorInfoW(MonitorFromRect(r, MONITOR_DEFAULTTONEAREST), &mut m) != 0 {
-                let a = m.rcWork;
-                let snap = |near: i32, far: i32| {
-                    if near.abs() <= 20 {
-                        near
-                    } else if far.abs() <= 20 {
-                        far
-                    } else {
-                        0
-                    }
-                };
-                let dx = snap(a.left - r.left, a.right - r.right);
-                let dy = snap(a.top - r.top, a.bottom - r.bottom);
-                r.left += dx;
-                r.right += dx;
-                r.top += dy;
-                r.bottom += dy;
+        WM_HOTKEY => {
+            match wp {
+                1 => queue(Ghost),
+                2 => eval("if(v.paused)v.play().catch(()=>{});else v.pause();"),
+                _ => {}
             }
-            1
+            0
         }
         WM_TIMER if wp == 35 => {
             let mut p = POINT::default();
@@ -271,15 +293,20 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
                 if let Some(v) = PLAYER.with_borrow(|p| p.upgrade()) {
                     resize(hwnd, &v, false);
                 }
-                tool(hwnd, true);
+                tool(hwnd, !ghost());
                 LAST.with(|s| s.set((-1, -1, 0)));
             }
             0
         }
         WM_DESTROY => {
             KillTimer(hwnd, 35);
+            UnregisterHotKey(hwnd, 1);
+            UnregisterHotKey(hwnd, 2);
+            GHOST.with(|g| g.set(false));
+            HOTKEY.with(|g| g.set(false));
             TOOL.with(|t| t.set(null_mut()));
             PREV.with(|p| p.set(None));
+            OWNER.with(|o| o.set(None));
             0
         }
         _ => DefWindowProcW(hwnd, msg, wp, lp),
@@ -300,6 +327,78 @@ unsafe fn resize(hwnd: HWND, v: &WebView, force: bool) {
         position: wry::dpi::PhysicalPosition::new(m, m).into(),
         size: wry::dpi::PhysicalSize::new(w as u32, h as u32).into(),
     });
+}
+pub fn ghost() -> bool {
+    GHOST.with(Cell::get)
+}
+/// Sin transparencia se retira WS_EX_LAYERED para que Windows componga el vídeo directamente.
+unsafe fn look(hwnd: HWND, percent: usize) {
+    let ghost = ghost();
+    let percent = if ghost { percent.min(60) } else { percent };
+    let mut style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & !(WS_EX_LAYERED | WS_EX_TRANSPARENT);
+    if percent < 100 || ghost {
+        style |= WS_EX_LAYERED;
+    }
+    if ghost {
+        style |= WS_EX_TRANSPARENT | WS_EX_TOPMOST;
+    }
+    SetWindowLongW(hwnd, GWL_EXSTYLE, style as i32);
+    if style & WS_EX_LAYERED != 0 {
+        SetLayeredWindowAttributes(hwnd, 0, (percent * 255 / 100) as u8, LWA_ALPHA);
+    }
+}
+unsafe fn window() -> HWND {
+    let t = TOOL.with(Cell::get);
+    if t.is_null() {
+        t
+    } else {
+        GetParent(t)
+    }
+}
+pub unsafe fn opacity(percent: usize) {
+    let hwnd = window();
+    if !hwnd.is_null() {
+        look(hwnd, percent);
+    }
+}
+/// Los clics atraviesan la ventana. Solo se activa si el atajo para salir está disponible.
+pub unsafe fn set_ghost(on: bool, percent: usize) -> bool {
+    let hwnd = window();
+    if hwnd.is_null() || on && !HOTKEY.with(Cell::get) {
+        return false;
+    }
+    GHOST.with(|g| g.set(on));
+    look(hwnd, percent);
+    tool(hwnd, !on);
+    LAST.with(|s| s.set((-1, -1, 0)));
+    if on {
+        SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+        KillTimer(hwnd, 35);
+    } else {
+        SetTimer(hwnd, 35, 180, None);
+    }
+    true
+}
+pub unsafe fn verify_ghost(hwnd: HWND) {
+    let style = || GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+    HOTKEY.with(|h| h.set(true));
+    assert!(set_ghost(true, 100));
+    let both = WS_EX_LAYERED | WS_EX_TRANSPARENT;
+    assert_eq!(style() & both, both);
+    assert!(set_ghost(false, 100));
+    assert_eq!(style() & both, 0);
+    opacity(50);
+    assert_eq!(style() & both, WS_EX_LAYERED);
+    opacity(100);
+    assert_eq!(style() & both, 0);
 }
 pub unsafe fn toggle_pin(hwnd: HWND) {
     let pinned = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0;
@@ -340,15 +439,27 @@ impl App {
         });
         let mut area = RECT::default();
         SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut area as *mut RECT).cast(), 0);
+        let mut place = rect(area.right - 500, area.bottom - 356, 480, 274);
+        if let Some([x, y, w, h]) = self.config["mini"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|n| n.as_i64()).map(|n| n as i32).collect::<Vec<_>>())
+            .and_then(|a| <[i32; 4]>::try_from(a).ok())
+        {
+            // Un monitor desconectado no debe dejar el vídeo fuera de la pantalla.
+            let old = rect(x, y, w.clamp(220, 7680), h.clamp(146, 4320));
+            if !MonitorFromRect(&old, MONITOR_DEFAULTTONULL).is_null() {
+                place = old;
+            }
+        }
         let hwnd = CreateWindowExW(
             WS_EX_TOPMOST,
             class.as_ptr(),
             wide("RIFT   /   YouTube").as_ptr(),
             WS_POPUP | WS_THICKFRAME | WS_CLIPCHILDREN | WS_SYSMENU | WS_MINIMIZEBOX,
-            area.right - 500,
-            area.bottom - 356,
-            480,
-            274,
+            place.left,
+            place.top,
+            place.right - place.left,
+            place.bottom - place.top,
             null_mut(),
             null_mut(),
             module,
@@ -363,18 +474,7 @@ impl App {
             self.notify("No se pudo separar la vista.");
             return;
         }
-        windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(
-            hwnd,
-            20,
-            &1i32 as *const _ as _,
-            4,
-        );
-        windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(
-            hwnd,
-            33,
-            &2i32 as *const _ as _,
-            4,
-        );
+        design::corners(hwnd);
         let cname = wide("RiftVideoControls05");
         RegisterClassW(&WNDCLASSW {
             lpfnWndProc: Some(toolbar),
@@ -399,19 +499,34 @@ impl App {
             null_mut(),
         );
         TOOL.with(|t| t.set(strip));
+        OWNER.with(|o| o.set(Some(t.id)));
         tool(hwnd, true);
         LAST.with(|s| s.set((-1, -1, 0)));
         SetTimer(hwnd, 35, 180, None);
+        if !self.smoke {
+            let keys = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT;
+            HOTKEY.with(|h| h.set(RegisterHotKey(hwnd, 1, keys, 71) != 0));
+            RegisterHotKey(hwnd, 2, keys, 80);
+        }
+        look(hwnd, self.alpha());
         PLAYER.with_borrow_mut(|p| *p = Rc::downgrade(v));
         resize(hwnd, v, true);
         let _ = v.evaluate_script(include_str!("mini.js"));
         let index = self.active;
         let tab = self.tabs.remove(index);
-        self.mini = Some(Mini { hwnd, tab, index });
-        if self.tabs.is_empty() {
-            self.tabs.push(Tab::default())
+        let next = index.min(self.tabs.len().saturating_sub(1));
+        let blank = self.tabs.get(next).is_none_or(Tab::unloaded);
+        self.active = next;
+        if blank {
+            self.active = self.tabs.len();
+            self.tabs.push(Tab::default());
         }
-        self.active = index.min(self.tabs.len() - 1);
+        self.mini = Some(Mini {
+            hwnd,
+            tab,
+            index,
+            blank,
+        });
 
         if !self.smoke {
             ShowWindow(hwnd, SW_SHOW);
@@ -427,12 +542,21 @@ impl App {
         if PREV.with(Cell::get).is_some() {
             full(m.hwnd);
         }
+        let mut r = RECT::default();
+        if IsIconic(m.hwnd) == 0 && GetWindowRect(m.hwnd, &mut r) != 0 {
+            self.config["mini"] = json!([r.left, r.top, r.right - r.left, r.bottom - r.top]);
+        }
         let _=v.evaluate_script("document.querySelector('style[data-rift-mini]')?.remove();window.dispatchEvent(new Event('resize'));");
         PLAYER.with_borrow_mut(|p| *p = std::rc::Weak::new());
         let m = self.mini.take().unwrap();
         DestroyWindow(m.hwnd);
-        if self.tabs.len() == 1 && self.tabs[0].url.is_empty() && !self.tabs[0].protected {
-            self.tabs.clear()
+        if m.blank
+            && self
+                .tabs
+                .last()
+                .is_some_and(|t| t.url.is_empty() && !t.protected)
+        {
+            self.tabs.pop();
         }
         self.active = m.index.min(self.tabs.len());
         self.tabs.insert(self.active, m.tab);
@@ -454,12 +578,6 @@ pub unsafe fn verify(hwnd: HWND) {
     let bar = TOOL.with(Cell::get);
     assert!(!bar.is_null());
     assert_eq!(GetParent(bar), hwnd);
-    let mut area = MONITORINFO::default();
-    area.cbSize = size_of::<MONITORINFO>() as _;
-    GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut area);
-    let mut r = rect(area.rcWork.right - 331, area.rcWork.bottom - 211, 320, 200);
-    SendMessageW(hwnd, WM_MOVING, 0, (&mut r as *mut RECT) as isize);
-    assert_eq!((r.right, r.bottom), (area.rcWork.right, area.rcWork.bottom));
     SendMessageW(bar, WM_LBUTTONDBLCLK, 0, 0);
     assert!(PREV.with(Cell::get).is_some());
     SendMessageW(bar, WM_LBUTTONDBLCLK, 0, 0);

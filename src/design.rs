@@ -10,7 +10,12 @@ pub const SITES: [(&str, &str); 4] = [
 pub const THEMES: [&str; 4] = ["Carbon", "Phantom", "Ice", "OLED"];
 pub const ACCENTS: [u32; 4] = [0xff4035, 0xb18aff, 0x68dafa, 0xf5f5f5];
 pub const BARS: [u32; 4] = [0x131315, 0x171323, 0x0d1b25, 0x000000];
-pub struct Picture(pub *mut GpImage, #[allow(dead_code)] Option<IStream>);
+pub struct Picture(
+    pub *mut GpImage,
+    #[allow(dead_code)] Option<IStream>,
+    /// Necesita un fondo claro para distinguirse sobre la barra.
+    bool,
+);
 impl Drop for Picture {
     fn drop(&mut self) {
         unsafe {
@@ -26,16 +31,106 @@ impl Picture {
         if GdipLoadImageFromStream(data.as_raw(), &mut pic) != 0 {
             return None;
         }
-        Some(Rc::new(Self(pic, Some(data))))
+        Some(Rc::new(Self(pic, Some(data), dark(pic))))
     }
     pub unsafe fn draw(&self, dc: HDC, x: i32, y: i32, size: i32) {
         let mut g = null_mut();
+        if self.2 {
+            round(dc, rect(x - 2, y - 2, size + 4, size + 4), 4., 0xe9e9ee, None);
+        }
         if !self.0.is_null() && GdipCreateFromHDC(dc, &mut g) == 0 {
             GdipSetInterpolationMode(g, InterpolationModeHighQualityBicubic);
             GdipDrawImageRectI(g, self.0, x, y, size, size);
             GdipDeleteGraphics(g);
         }
     }
+}
+/// Luminosidad media de los píxeles visibles, con una muestra de 16 × 16 al recibir el icono.
+unsafe fn dark(pic: *mut GpImage) -> bool {
+    let (mut w, mut h) = (0, 0);
+    GdipGetImageWidth(pic, &mut w);
+    GdipGetImageHeight(pic, &mut h);
+    let mut colors = vec![];
+    for n in 0..256u32 {
+        let mut c = 0;
+        let (x, y) = ((n % 16) * w / 16, (n / 16) * h / 16);
+        if GdipBitmapGetPixel(pic.cast(), x as i32, y as i32, &mut c) == 0 {
+            colors.push(c);
+        }
+    }
+    mostly_dark(&colors)
+}
+fn mostly_dark(argb: &[u32]) -> bool {
+    let seen: Vec<_> = argb.iter().filter(|c| *c >> 24 > 100).collect();
+    let sum: u32 = seen.iter().map(|c| luma(**c)).sum();
+    !seen.is_empty() && sum / (seen.len() as u32) < 60
+}
+pub fn luma(c: u32) -> u32 {
+    ((c >> 16 & 255) * 299 + (c >> 8 & 255) * 587 + (c & 255) * 114) / 1000
+}
+#[test]
+fn dark_icons() {
+    assert!(mostly_dark(&[0xff181717, 0, 0]));
+    assert!(!mostly_dark(&[0xffff0000, 0xffffffff]));
+    assert!(!mostly_dark(&[0, 0x10000000]));
+}
+/// Tema oscuro, esquinas redondeadas y sin el filo que dibuja Windows 11 alrededor.
+/// Windows 10 ignora los dos últimos ajustes.
+pub unsafe fn corners(hwnd: HWND) {
+    use windows_sys::Win32::Graphics::Dwm::*;
+    for (key, value) in [
+        (DWMWA_USE_IMMERSIVE_DARK_MODE, 1),
+        (DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND as u32),
+        (DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE),
+    ] {
+        DwmSetWindowAttribute(hwnd, key as u32, &value as *const u32 as _, 4);
+    }
+}
+/// Rectángulo redondeado con bordes suavizados.
+pub unsafe fn round(dc: HDC, r: RECT, radius: f32, color: u32, edge: Option<u32>) {
+    let mut g = null_mut();
+    if GdipCreateFromHDC(dc, &mut g) != 0 {
+        return;
+    }
+    GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+    // Sin borde se alinea al píxel. Con borde, el trazo de 1 px queda dentro del rectángulo.
+    let inset = if edge.is_some() {
+        1.
+    } else {
+        GdipSetPixelOffsetMode(g, PixelOffsetModeHalf);
+        0.
+    };
+    let (x, y) = (r.left as f32, r.top as f32);
+    let w = (r.right - r.left) as f32 - inset;
+    let h = (r.bottom - r.top) as f32 - inset;
+    let d = (radius * 2.).min(w).min(h);
+    let mut path = null_mut();
+    if w > 0. && h > 0. && GdipCreatePath(FillModeWinding, &mut path) == 0 {
+        GdipAddPathArc(path, x, y, d, d, 180., 90.);
+        GdipAddPathArc(path, x + w - d, y, d, d, 270., 90.);
+        GdipAddPathArc(path, x + w - d, y + h - d, d, d, 0., 90.);
+        GdipAddPathArc(path, x, y + h - d, d, d, 90., 90.);
+        GdipClosePathFigure(path);
+        let mut brush = null_mut();
+        if GdipCreateSolidFill(0xff000000 | color, &mut brush) == 0 {
+            GdipFillPath(g, brush.cast(), path);
+            GdipDeleteBrush(brush.cast());
+        }
+        let mut pen = null_mut();
+        if let Some(c) = edge {
+            if GdipCreatePen1(0xff000000 | c, 1., UnitPixel, &mut pen) == 0 {
+                GdipDrawPath(g, pen, path);
+                GdipDeletePen(pen);
+            }
+        }
+        GdipDeletePath(path);
+    }
+    GdipDeleteGraphics(g);
+}
+pub unsafe fn switch(dc: HDC, x: i32, y: i32, on: bool, color: u32) {
+    round(dc, rect(x, y, 36, 19), 9.5, if on { color } else { 0x53535a }, None);
+    let knob = if on && luma(color) > 180 { 0x101010 } else { 0xffffff };
+    round(dc, rect(x + if on { 19 } else { 3 }, y + 3, 13, 13), 6.5, knob, None);
 }
 pub unsafe fn assets(root: &std::path::Path) {
     let dir = root.join("design05");
@@ -56,7 +151,7 @@ pub unsafe fn assets(root: &std::path::Path) {
         if i < 4 {
             let mut p = null_mut();
             GdipLoadImageFromFile(wide(&path.to_string_lossy()).as_ptr(), &mut p);
-            SCENE.with_borrow_mut(|s| s.icons.push(Picture(p, None)));
+            SCENE.with_borrow_mut(|s| s.icons.push(Picture(p, None, false)));
         }
     }
 }
@@ -307,9 +402,12 @@ impl App {
             NoneOp,
         );
         let custom = self.panel == 2;
+        let settings = self.panel == 3;
         s.add(
             rect(x, BAR + 10, width - 40, 36),
-            if custom {
+            if settings {
+                "Ajustes"
+            } else if custom {
                 "Personalizar"
             } else {
                 "Rendimiento"
@@ -327,7 +425,9 @@ impl App {
             0,
             Panel(0),
         );
-        if custom {
+        if settings {
+            self.settings_rows(s, x, width, h, accent, tile);
+        } else if custom {
             let y = BAR + 56;
             for (i, name) in THEMES.iter().enumerate() {
                 let active = i == s.theme;
@@ -347,6 +447,7 @@ impl App {
             }
             for (n, (label, action)) in [
                 ("Elegir imagen…", Choose),
+                ("Color del tema…", Accent),
                 ("Fondo del tema", Set("wall", 0)),
                 ("Reloj y fecha", Toggle("no_clock")),
                 ("Sugerencias locales", Toggle("no_suggest")),
@@ -367,7 +468,7 @@ impl App {
                     _ => "",
                 };
                 s.add(
-                    rect(x, y + 100 + n as i32 * 40, width, 34),
+                    rect(x, y + 100 + n as i32 * 38, width, 33),
                     format!("{mark}{label}"),
                     14,
                     white,
@@ -404,8 +505,9 @@ impl App {
             s.add(
                 rect(x, y, width, 28),
                 format!(
-                    "Pestañas   ·   {} en reposo",
-                    self.tabs.iter().filter(|t| t.sleep == 2).count()
+                    "{} en reposo   ·   {} hibernadas",
+                    self.tabs.iter().filter(|t| t.sleep == 2).count(),
+                    self.tabs.iter().filter(|t| t.unloaded()).count()
                 ),
                 14,
                 soft,
@@ -413,7 +515,7 @@ impl App {
                 AllTabs,
             );
             y += 32;
-            let count = ((h - y - 62) / 37).max(0) as usize;
+            let count = ((h - y - 104) / 37).max(0) as usize;
             for (n, t) in self
                 .tabs
                 .iter()
@@ -432,6 +534,8 @@ impl App {
                     "◆"
                 } else if t.sleep == 2 {
                     "Zz"
+                } else if t.unloaded() {
+                    "☾"
                 } else if t.audio {
                     "♫"
                 } else if n == self.active {
@@ -449,16 +553,63 @@ impl App {
                 );
                 y += 37;
             }
+            let third = (width - 12) / 3;
+            for (n, (label, action)) in [
+                ("Suspender", Suspend),
+                ("Hibernar", Hibernate),
+                ("Vault", Vault),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                s.add(
+                    rect(x + n as i32 * (third + 6), h - 92, third, 34),
+                    label,
+                    14,
+                    white,
+                    tile,
+                    action,
+                );
+            }
             s.add(
                 rect(x, h - 50, width, 36),
-                "Suspender inactivas",
-                -14,
+                "RIFT Boost",
+                -15,
                 0x101010,
                 accent,
-                Suspend,
+                Boost,
             );
         }
     }
+}
+/// Aclara los colores muy oscuros: el acento se usa como texto y como fondo de botones.
+pub fn legible(color: u32) -> u32 {
+    let mut c = [color >> 16 & 255, color >> 8 & 255, color & 255];
+    while c[0] * 299 + c[1] * 587 + c[2] * 114 < 110_000 {
+        for v in &mut c {
+            *v += (255 - *v).div_ceil(8);
+        }
+    }
+    c[0] << 16 | c[1] << 8 | c[2]
+}
+#[test]
+fn accents_stay_readable() {
+    assert_eq!(legible(0x68dafa), 0x68dafa);
+    for c in [0, 0x0000ff, 0x400000] {
+        assert_ne!(legible(c), c);
+    }
+}
+pub unsafe fn pick_color(hwnd: HWND, current: u32) -> Option<u32> {
+    use windows_sys::Win32::UI::Controls::Dialogs::*;
+    let mut custom = ACCENTS.map(rgb).to_vec();
+    custom.resize(16, 0xffffff);
+    let mut dialog = CHOOSECOLORW::default();
+    dialog.lStructSize = size_of::<CHOOSECOLORW>() as u32;
+    dialog.hwndOwner = hwnd;
+    dialog.rgbResult = rgb(current);
+    dialog.lpCustColors = custom.as_mut_ptr();
+    dialog.Flags = CC_FULLOPEN | CC_RGBINIT;
+    (ChooseColorW(&mut dialog) != 0).then(|| rgb(dialog.rgbResult))
 }
 pub unsafe fn pick(hwnd: HWND) -> Option<PathBuf> {
     use windows_sys::Win32::UI::Controls::Dialogs::*;

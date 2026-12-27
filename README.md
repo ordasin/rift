@@ -4,36 +4,52 @@
 
 RIFT es un navegador experimental escrito en Rust para quienes quieren consultar una guía, mantener música de fondo o tener varias pestañas abiertas mientras juegan. Su función principal es **suspender las páginas ocultas y dejar que el usuario elija cuáles deben seguir activas**.
 
-[Descargar RIFT 0.4 para Windows x64](https://github.com/ordasin/rift/releases/download/v0.4.0/RIFT-0.4.exe) · [Notas de la versión](https://github.com/ordasin/rift/releases/tag/v0.4.0) · [Informar de un problema](https://github.com/ordasin/rift/issues)
+[Descargar RIFT 0.5 para Windows x64](https://github.com/ordasin/rift/releases/download/v0.5.0/RIFT-0.5.exe) · [Notas de la versión](https://github.com/ordasin/rift/releases/tag/v0.5.0) · [Informar de un problema](https://github.com/ordasin/rift/issues)
 
-![Inicio de RIFT con buscador, accesos rápidos y monitor de recursos](docs/inicio.png)
+![Inicio de RIFT con buscador, accesos rápidos y monitor de recursos](docs/carbon05.png)
+
+## Cuatro temas nativos
+
+Pulsa **Personalizar** en la esquina inferior derecha de una pestaña nueva. El diseño se aplica de inmediato y se guarda en el perfil. Carbon combina carbón y rojo, Phantom usa tonos violeta, Ice utiliza azul glaciar y OLED combina fondo negro con detalles blancos.
+
+| Carbon | Phantom con el panel de rendimiento |
+| --- | --- |
+| ![Carbon](docs/carbon05.png) | ![Phantom](docs/phantom05.png) |
+| **Ice** | **OLED** |
+| ![Ice](docs/ice05.png) | ![OLED](docs/oled05.png) |
+
+- **Elegir imagen** permite usar un PNG, JPG o BMP local, incluidas imágenes 4K. Conserva el archivo en su ubicación. Los fondos distribuidos son de menor resolución y se adaptan al área de inicio.
+- Puedes desactivar el reloj y la fecha. Se ocultan en las ventanas más pequeñas para dejar sitio al buscador.
+- Las sugerencias se calculan localmente con favoritos, historial y accesos rápidos. Puedes deshabilitarlas en Personalizar. Al confirmar una búsqueda se abre DuckDuckGo.
+- Pulsa el indicador de RAM y CPU o elige **⚙ → Rendimiento**. El panel muestra las últimas 48 muestras en gráficas con escala automática, las pestañas y el botón **Suspender inactivas**. La nota musical indica audio detectado por WebView2. El favicon depende del sitio.
+- La interfaz se dibuja en Rust mediante Win32 y GDI+. WebView2 sigue siendo el motor de las páginas web. Los controles del minirreproductor se comunican con el vídeo mediante JavaScript.
 
 ## Primeros pasos
 
-1. Necesitas Windows x64 y [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). Si ya tienes el runtime, basta con descargar y ejecutar **RIFT-0.4.exe**. El binario es experimental y no está firmado.
+1. Necesitas Windows x64 y [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). Si ya tienes el runtime, basta con descargar y ejecutar **RIFT-0.5.exe**. El binario es experimental y no está firmado.
 2. Escribe una dirección o busca con DuckDuckGo. El inicio incluye accesos a Discord, YouTube, Twitch y Steam.
 3. En una pestaña que deba seguir funcionando, pulsa **Proteger**. Es recomendable para llamadas, descargas y formularios importantes.
 4. Activa **Gaming** o abre un juego reconocido. Las pestañas que WebView2 consiga suspender mostrarán **Zz**. Selecciona una para reanudarla.
-5. Con **Fijar** puedes mantener la ventana encima de otras aplicaciones. En pantalla completa exclusiva la visibilidad depende del juego.
+5. Con **⚙ → Fijar o soltar ventana** puedes mantener la ventana encima de otras aplicaciones. En pantalla completa exclusiva la visibilidad depende del juego.
 
 Puedes contrastar el archivo descargado con la huella SHA-256 publicada en las notas de versión mediante PowerShell.
 
 ~~~powershell
-Get-FileHash .\RIFT-0.4.exe -Algorithm SHA256
+Get-FileHash .\RIFT-0.5.exe -Algorithm SHA256
 ~~~
 
 ## YouTube en una ventana flotante
 
 1. Abre un vídeo en la web de escritorio de YouTube y pulsa **Flotar** en la barra superior.
-2. La ventana se abre encima de las demás. Arrastra la barra de título para moverla y cualquier borde o esquina para cambiar su tamaño. El vídeo conserva su proporción. Si la ventana tiene otra forma, pueden aparecer bandas negras.
-3. Pulsa **Fijada** para permitir que otras ventanas la cubran y **Fijar** para mantenerla encima otra vez. Puedes minimizar RIFT y seguir usando otras aplicaciones.
-4. **Volver a RIFT**, **Volver** o la X del minirreproductor devuelven la misma vista a su pestaña. Mientras el vídeo está separado, la X de la ventana principal minimiza RIFT. Devuelve el vídeo para salir por completo.
+2. La ventana se abre encima de las demás. Mueve el ratón sobre el vídeo para mostrar la barra. Arrastra su zona central para mover la ventana y cualquier borde para cambiar el tamaño. Cerca de una esquina se ajusta al escritorio. El vídeo conserva su proporción. Si la ventana tiene otra forma, pueden aparecer bandas negras.
+3. La chincheta alterna la fijación. La barra incluye reproducción y pausa, volumen −/+, pantalla completa, regreso a la pestaña y cierre. Se oculta tras unos dos segundos sin movimiento. Haz doble clic en el centro de la barra para ampliar o restaurar. Puedes minimizar RIFT y seguir usando otras aplicaciones.
+4. La flecha de retorno, **Volver** o la X del minirreproductor devuelven la misma vista a su pestaña. Mientras el vídeo está separado, la X de la ventana principal minimiza RIFT. Devuelve el vídeo para salir por completo.
 
 Se admite una ventana flotante a la vez en páginas de vídeo de escritorio de YouTube (ruta /watch). RIFT mueve la vista de WebView2 existente a otra ventana de Windows. Shorts, reproductores insertados y otras plataformas quedan fuera de esta función. La posición superior puede no funcionar sobre juegos en pantalla completa exclusiva.
 
-**YouTube Eco** se activa de forma predeterminada. Oculta el efecto ambiental, las recomendaciones laterales y los comentarios en las páginas compatibles. Pulsa **Eco · ON** para recuperar la vista completa o cambia la opción en **☰**. RIFT no modifica la resolución elegida por el reproductor. El resultado depende del vídeo, de la GPU y de la calidad automática de YouTube. Los cambios en la estructura de YouTube pueden afectar a estas funciones.
+**YouTube Eco** se activa de forma predeterminada. Oculta el efecto ambiental, las recomendaciones laterales y los comentarios en las páginas compatibles. Pulsa **Eco · ON** para recuperar la vista completa o cambia la opción en **⚙**. RIFT no modifica la resolución elegida por el reproductor. El resultado depende del vídeo, de la GPU y de la calidad automática de YouTube. Los cambios en la estructura de YouTube pueden afectar a estas funciones.
 
-[Consultar novedades, correcciones y pruebas de la versión 0.4.0](CHANGELOG.md)
+[Consultar novedades, correcciones y pruebas de la versión 0.5.0](CHANGELOG.md)
 
 ## Cómo administra los recursos
 
@@ -48,7 +64,7 @@ Se admite una ventana flotante a la vez en páginas de vídeo de escritorio de Y
 
 WebView2 decide si acepta cada solicitud de suspensión. No hay un límite rígido de RAM o CPU. Volver a una pestaña la reactiva. Si quieres que una aplicación siga procesando mensajes aunque esté en silencio, usa **Proteger**.
 
-![Modo Gaming con fondo negro, tema violeta y segunda pestaña protegida](docs/gaming.png)
+![Phantom con el panel lateral de rendimiento](docs/phantom05.png)
 
 *El indicador Gaming y el botón Protegida muestran qué modo está activo y qué pestaña permanecerá despierta.*
 
@@ -62,7 +78,7 @@ Para añadir un juego, abre el archivo de abajo, escribe un nombre de ejecutable
 notepad "$env:LOCALAPPDATA\Rift\0.2\juegos.txt"
 ~~~
 
-Desactiva la detección en **☰ → Detectar juegos automáticamente**. Pulsar **Auto** durante una partida también desactiva la detección hasta que la vuelvas a habilitar.
+Desactiva la detección en **⚙ → Detectar juegos automáticamente**. Pulsar **Auto** durante una partida también desactiva la detección hasta que la vuelvas a habilitar.
 
 ## Interfaz y atajos
 
@@ -77,11 +93,11 @@ Desactiva la detección en **☰ → Detectar juegos automáticamente**. Pulsar 
 | Ctrl + J | Abrir las descargas de WebView2 |
 | Ctrl + coma | Abrir ajustes |
 
-En **☰** puedes cambiar el color, usar el fondo negro o de montaña, elegir un PNG personalizado, ocultar el monitor y gestionar el historial. El botón de inicio sustituye la página actual. Abre otra pestaña si quieres conservarla.
+Usa **⚙** para abrir los ajustes, gestionar el historial, mostrar el monitor y acceder a Personalizar. El botón de inicio abre una pestaña nueva cuando estás en una web.
 
 ## Privacidad y almacenamiento
 
-RIFT 0.4 conserva la carpeta de 0.2 para mantener los datos de quienes actualicen. Abre **%LOCALAPPDATA%\Rift\0.2** en el Explorador de Windows. Evita ejecutar ambas versiones a la vez.
+RIFT 0.5 conserva la carpeta de 0.2 para mantener los datos de quienes actualicen. Abre **%LOCALAPPDATA%\Rift\0.2** en el Explorador de Windows. Evita ejecutar ambas versiones a la vez.
 
 | Archivo o carpeta | Contenido |
 | --- | --- |
@@ -103,8 +119,8 @@ En una comparación local de la versión 0.3 en la portada de YouTube con perfil
 Ejecuta cada variante por separado en una carpeta con permiso de escritura. Cada prueba abre la portada de YouTube con un perfil temporal, registra muestras cada tres segundos y se cierra. La primera fila corresponde al estado previo a la navegación. Los registros se amplían en cada ejecución y los perfiles de prueba quedan en la carpeta temporal de Windows.
 
 ~~~powershell
-Start-Process .\RIFT-0.4.exe -ArgumentList '--base' -Wait
-Start-Process .\RIFT-0.4.exe -ArgumentList '--bench' -Wait
+Start-Process .\RIFT-0.5.exe -ArgumentList '--base' -Wait
+Start-Process .\RIFT-0.5.exe -ArgumentList '--bench' -Wait
 Get-Content .\base.log, .\eco.log
 ~~~
 
@@ -117,6 +133,7 @@ RIFT usa el motor de Microsoft Edge WebView2, basado en Chromium. Rust gestiona 
 | Módulo | Responsabilidad |
 | --- | --- |
 | [main.rs](src/main.rs) | Bucle de eventos Win32, acciones, navegación, configuración y ciclo de vida de pestañas. |
+| [design.rs](src/design.rs) | Temas, fondos, logotipo, reloj, sugerencias y gráficas. |
 | [ui.rs](src/ui.rs) | Dibujo con GDI y GDI+, iconos, ratón y menús. |
 | [engine.rs](src/engine.rs) | Eventos de WebView2, filtro de solicitudes, audio, descargas y suspensión. |
 | [mini.rs](src/mini.rs) y [mini.js](src/mini.js) | Ventana flotante, ajuste de tamaño y presentación del vídeo. |

@@ -77,6 +77,53 @@ pub unsafe fn attach(v: &WebView, id: usize, filter: Rc<Filter>) -> windows::cor
         })),
         &mut token,
     )?;
+    if let Ok(w8) = web.cast::<ICoreWebView2_8>() {
+        let _ = w8.add_IsDocumentPlayingAudioChanged(
+            &IsDocumentPlayingAudioChangedEventHandler::create(Box::new(move |sender, _| {
+                if let Some(source) = sender {
+                    let mut value = windows::core::BOOL(0);
+                    source
+                        .cast::<ICoreWebView2_8>()?
+                        .IsDocumentPlayingAudio(&mut value)?;
+                    queue(Audio(id, value.as_bool()));
+                }
+                Ok(())
+            })),
+            &mut token,
+        );
+    }
+    if let Ok(w15) = web.cast::<ICoreWebView2_15>() {
+        let _ = w15.add_FaviconChanged(
+            &FaviconChangedEventHandler::create(Box::new(move |sender, _| {
+                if let Some(source) = sender {
+                    source.cast::<ICoreWebView2_15>()?.GetFavicon(
+                        COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG,
+                        &GetFaviconCompletedHandler::create(Box::new(move |res, data| {
+                            if res.is_ok() {
+                                if let Some(stream) = data {
+                                    queue(Favicon(id, design::Picture::stream(stream)));
+                                }
+                            }
+                            Ok(())
+                        })),
+                    )?;
+                }
+                Ok(())
+            })),
+            &mut token,
+        );
+    }
+    web.add_ContainsFullScreenElementChanged(
+        &ContainsFullScreenElementChangedEventHandler::create(Box::new(move |source, _| {
+            if let Some(source) = source {
+                let mut b = windows::core::BOOL(0);
+                source.ContainsFullScreenElement(&mut b)?;
+                queue(VideoFull(id, b.as_bool()));
+            }
+            Ok(())
+        })),
+        &mut token,
+    )?;
     web.add_SourceChanged(
         &SourceChangedEventHandler::create(Box::new(move |_, _| {
             queue(Action::Changed(id));

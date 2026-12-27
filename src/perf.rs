@@ -4,6 +4,8 @@ use windows_sys::Win32::System::{
 };
 #[derive(Default)]
 pub struct Meter {
+    pub cpu: f64,
+    pub samples: Vec<(f64, usize)>,
     pub ws: usize,
     pub private: usize,
     pub commit: usize,
@@ -114,6 +116,12 @@ impl Meter {
             / 100000.
             / elapsed
             / std::thread::available_parallelism().map_or(1, usize::from) as f64;
+        self.cpu = cpu;
+        self.samples
+            .push((cpu, if valid { self.private } else { memory }));
+        if self.samples.len() > 48 {
+            self.samples.remove(0);
+        }
         self.ws = memory;
         self.text = if valid {
             format!("{} MiB priv.   {:.1}% CPU", self.private / 1048576, cpu)

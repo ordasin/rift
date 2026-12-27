@@ -1,5 +1,25 @@
 # Cambios de RIFT
 
+## 0.5.0 · Temas, rendimiento y reproductor compacto
+
+### Interfaz e inicio
+
+- Nueva barra sin título de Windows, controles integrados, pestañas redondeadas, favicons, indicador de audio y menús oscuros dibujados por RIFT.
+- Logotipo vectorial, accesos a Discord, YouTube, Twitch y Steam con iconos de sus sitios, reloj y fecha opcionales.
+- Cuatro temas seleccionables en Personalizar. Se admiten fondos locales PNG, JPG y BMP, también en 4K. Los fondos incluidos son de menor resolución.
+- Sugerencias locales en ambos campos de búsqueda. El botón de inicio permite conservar la página anterior en otra pestaña.
+
+### Vídeo y rendimiento
+
+- Minirreproductor sin barra del sistema, con controles de reproducción, volumen, fijación y pantalla completa. La barra se oculta automáticamente. Las esquinas redondeadas dependen del soporte de Windows.
+- Arrastra la parte central de la barra para mover el vídeo y acoplarlo a los bordes del monitor. Un doble clic en el centro permite ampliar y restaurar.
+- Panel lateral con gráficas de CPU y RAM, estado de las pestañas, Gaming y suspensión manual de páginas inactivas.
+- Se evita reconstruir toda la interfaz al actualizar las gráficas. No se añade otro motor para el inicio o los ajustes.
+
+### Comprobaciones
+
+Siete pruebas unitarias y una prueba de integración local con WebView2. Se han comprobado los cuatro temas, la carga de los cuatro iconos, la presencia de las gráficas, el acoplamiento, el doble clic, la ocultación de los controles y el cambio de tamaño del vídeo. Se revisó la reproducción real en una ventana flotante. No se ha medido el impacto en FPS ni se garantiza una reducción de memoria respecto a la versión 0.4.
+
 ## 0.4.0 · Vídeo flotante para YouTube
 
 ### Novedades

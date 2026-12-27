@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 mod engine;
+mod mini;
 mod perf;
 mod ui;
 use raw_window_handle::*;
@@ -73,6 +74,8 @@ enum Action {
     AllTabs,
     Help,
     Verify,
+    Float,
+    Dock,
 }
 thread_local! {static QUEUE:RefCell<std::collections::VecDeque<Action>>=RefCell::default();}
 fn queue(a: Action) {
@@ -104,12 +107,13 @@ struct Tab {
     url: String,
     title: String,
     id: usize,
-    view: Option<WebView>,
+    view: Option<Rc<WebView>>,
     protected: bool,
     sleep: u8,
     hidden: Option<Instant>,
 }
 struct App {
+    mini: Option<mini::Mini>,
     win: Window,
     edit: HWND,
     search: HWND,
@@ -165,7 +169,7 @@ impl App {
         MessageBoxW(
             self.win.0,
             wide(s).as_ptr(),
-            wide("RIFT 0.3").as_ptr(),
+            wide("RIFT 0.4").as_ptr(),
             MB_OK,
         );
     }
@@ -189,6 +193,28 @@ impl App {
     unsafe fn settings(&self) {
         let mark = |k| if self.on(k) { "✓" } else { "○" };
         let mut options = vec![
+            (
+                if self.mini.is_some() {
+                    "Devolver vídeo a RIFT"
+                } else {
+                    "Flotar vídeo de YouTube"
+                }
+                .into(),
+                if self.mini.is_some() {
+                    Dock
+                } else if engine::watch(&self.tabs[self.active].url) {
+                    Float
+                } else {
+                    NoneOp
+                },
+            ),
+            (
+                format!(
+                    "{}  YouTube Eco · ocultar ambiente, sugerencias y comentarios",
+                    if self.on("full_video") { "○" } else { "✓" }
+                ),
+                Toggle("full_video"),
+            ),
             (
                 format!(
                     "Memoria privada {} MiB   ·   Suma de procesos {} MiB",
@@ -272,7 +298,7 @@ impl App {
         let t = &self.tabs[self.active];
         let home = t.view.is_none();
         if SCENE.with_borrow(|s| s.home) != home {
-            if home {
+            if home && self.mini.is_none() {
                 self.background()
             } else {
                 wallpaper(None)
@@ -283,7 +309,11 @@ impl App {
         let muted = 0xbebec9;
         let dark = 0x141418;
         let tile = 0x292930;
-        let right = if w >= 880 { 238 } else { 126 };
+        let video = engine::watch(&t.url);
+        let floating = self.mini.is_some();
+        let right = (if w >= 880 { 238 } else { 126 })
+            + if video && w >= 880 { 84 } else { 0 }
+            + if video || floating { 84 } else { 0 };
         let addr = w - 168 - right;
         MoveWindow(self.edit, 182, 59, (addr - 27).max(60), 24, 1);
         let sw = (w - 90).min(600);
@@ -419,6 +449,29 @@ impl App {
             x += 38;
             s.add(rect(x, 51, 36, 37), "↓", 22, white, 0, Downloads);
             x += 40;
+            if video || floating {
+                s.add(
+                    rect(x, 52, 80, 35),
+                    if floating { "Volver" } else { "Flotar" },
+                    -14,
+                    color,
+                    dark,
+                    if floating { Dock } else { Float },
+                );
+                x += 84;
+            }
+            if video && w >= 880 {
+                let eco = !self.on("full_video");
+                s.add(
+                    rect(x, 52, 82, 35),
+                    if eco { "Eco · ON" } else { "Eco · OFF" },
+                    14,
+                    if eco { color } else { white },
+                    dark,
+                    Toggle("full_video"),
+                );
+                x += 84;
+            }
             s.add(
                 rect(x, 52, if w >= 880 { 146 } else { 38 }, 35),
                 if w < 880 {
@@ -480,7 +533,7 @@ impl App {
                 }
                 s.add(
                     rect(15, h - 46, 163, 32),
-                    "RIFT    /    0.3",
+                    "RIFT    /    0.4",
                     -14,
                     color,
                     dark,
@@ -507,6 +560,10 @@ impl App {
     }
 
     unsafe fn sync(&mut self, focus: bool) {
+        self.manage_views();
+        self.open_or_focus(focus);
+    }
+    unsafe fn manage_views(&mut self) {
         let gaming = self.gaming();
         let idle = self.num("idle").min(1440) as u64;
         for (n, t) in self.tabs.iter_mut().enumerate() {
@@ -537,6 +594,8 @@ impl App {
                 }
             }
         }
+    }
+    unsafe fn open_or_focus(&mut self, focus: bool) {
         let t = &mut self.tabs[self.active];
         let mut failed = false;
         if !t.url.is_empty() && t.view.is_none() {
@@ -570,7 +629,7 @@ impl App {
             if let Ok(v) = v {
                 if engine::attach(&v, id, self.filter.clone()).is_ok() && v.load_url(&t.url).is_ok()
                 {
-                    t.view = Some(v)
+                    t.view = Some(Rc::new(v))
                 } else {
                     failed = true
                 }
@@ -598,21 +657,51 @@ impl App {
     }
     unsafe fn handle(&mut self, a: Action) -> bool {
         let i = self.active;
+        if let Some(m) = &mut self.mini {
+            match &a {
+                Close(n) if *n == usize::MAX && GetForegroundWindow() == m.hwnd => {
+                    queue(Dock);
+                    return true;
+                }
+                Title(id, s) if *id == m.tab.id => {
+                    m.tab.title = s.clone();
+                    return true;
+                }
+                Changed(id) if *id == m.tab.id => {
+                    if let Some(v) = &m.tab.view {
+                        if let Ok(u) = v.url() {
+                            if engine::watch(&u) {
+                                m.tab.url = u;
+                                let _ = v.evaluate_script(include_str!("mini.js"));
+                            } else if !self.smoke {
+                                queue(Dock);
+                                queue(Changed(*id));
+                            }
+                        }
+                    }
+                    return true;
+                }
+                _ => {}
+            }
+        }
         let hwnd = self.win.0;
         let mut focus = false;
         match a{
- NoneOp=>return true,Quit=>return false,
+ NoneOp=>return true,Quit=>{if self.mini.is_some(){ShowWindow(hwnd,SW_MINIMIZE);return true}return false},
+ Float=>{self.pop_out()},
+ Dock=>{self.dock();focus=true},
+
  Layout=>{self.sync(false);return true},
  Tick=>{
+ let old=self.gaming();
  self.meter.sample(&self.extra);
- if self.tabs.len()==1 && IsIconic(hwnd)==0{
- let status=self.gaming();let label=self.meter.text.clone();
- SCENE.with_borrow_mut(|s|{for (r,v,_,fg,bg,act) in &mut s.labels{
- if r.top==4&&matches!(act,NoneOp){*v=label.clone()}
- if matches!(act,Game){*v=if status{if self.manual{"● Gaming"}else{"● Auto"}}else{"Gaming"}.into();*fg=if status{0x141418}else{0xf6f6f8};*bg=if status{s.color}else{0x292930};}
+ self.manage_views();
+ if IsIconic(hwnd)!=0{return true}
+ if old!=self.gaming(){self.layout();return true}
+ SCENE.with_borrow_mut(|s|{for (r,v,_,_,_,act) in &mut s.labels{
+ if r.top==4&&matches!(act,NoneOp)&&v!=&self.meter.text{v.clone_from(&self.meter.text);InvalidateRect(hwnd,r,0);}
  }});
- InvalidateRect(hwnd,&rect(0,0,5000,44),0);return true
- }},
+ return true},
  New=>{self.active=self.tabs.len();self.tabs.push(Tab::default());focus=true},
  Close(index)=>{let n=if index==usize::MAX{i}else{index};if n>=self.tabs.len(){return true}
  self.tabs.remove(n);if self.tabs.is_empty(){self.tabs.push(Tab::default())}
@@ -627,7 +716,7 @@ impl App {
  Game=>{if self.on("auto")&&self.meter.playing{self.config["auto"]=json!(false);self.manual=false;self.save();self.notify("Detección automática desactivada. Puedes volver a activarla en Ajustes.")}else{self.manual=!self.manual}},
  Protect=>self.tabs[i].protected=!self.tabs[i].protected,
  Settings=>{self.settings();return true},
- Toggle(k)=>{self.config[k]=json!(!self.on(k));self.filter.on.set(self.on("ads"));self.save()},
+ Toggle(k)=>{self.config[k]=json!(!self.on(k));self.filter.on.set(self.on("ads"));if k=="full_video"{for t in self.tabs.iter().chain(self.mini.iter().map(|m|&m.tab)){if engine::watch(&t.url){if let Some(v)=&t.view{engine::video_mode(v,!self.on(k))}}}}self.save()},
  Set(k,n)=>{if k=="wall"&&n==2&&!self.root.join("fondo.png").exists(){self.notify(&format!("Guarda una imagen PNG en {} y vuelve a elegir esta opción.",self.root.join("fondo.png").display()));return true}
  self.config[k]=json!(n);if k=="wall"&&self.tabs[i].view.is_none(){self.background()}self.save()},
  Favorite=>{let u=&self.tabs[i].url;if allowed(u){remember(&mut self.config,"favorites",u,true);self.save()}else{queue(Library(true))}},
@@ -640,11 +729,12 @@ impl App {
  AllTabs=>{menu(hwnd,self.tabs.iter().enumerate().map(|(n,t)|(format!("{}  {}",n+1,if t.title.is_empty(){if t.url.is_empty(){"Nueva pestaña"}else{&t.url}}else{&t.title}),Select(n))).collect());return true},
  Clear=>{if MessageBoxW(hwnd,wide("¿Borrar las direcciones del historial de RIFT?").as_ptr(),wide("Historial").as_ptr(),MB_YESNO)==IDYES{self.config["history"]=json!([]);self.save()}},
  Downloads=>{if let Some(v)=&self.tabs[i].view{if !engine::downloads(v){self.notify("No se pudo abrir el panel de descargas.")}}else if let Some(n)=self.tabs.iter().position(|t|t.view.is_some()){queue(Select(n));queue(Downloads)}else{self.tabs[i].url="about:blank".into();self.tabs[i].title="Descargas".into();self.sync(true);if self.tabs[i].view.is_some(){queue(Downloads)}}return true},
- Changed(id)=>{let record=self.on("record");if let Some(t)=self.tabs.iter_mut().find(|t|t.id==id){
+ Changed(id)=>{let eco=!self.on("full_video");let record=self.on("record");if let Some(t)=self.tabs.iter_mut().find(|t|t.id==id){
  if let Some(u)=t.view.as_ref().and_then(|v|v.url().ok()).filter(|u|allowed(u)){
+ if engine::watch(&u)||engine::watch(&t.url){if let Some(v)=&t.view{engine::video_mode(v,eco&&engine::watch(&u))}}
  t.url=u.clone();if record&&entries(&self.config,"history").first()!=Some(&u){remember(&mut self.config,"history",&u,false);self.save()}
  }}},
- Title(id,s)=>{if self.smoke&&s=="Resumed"{assert!(self.filter.count.get()>0);assert!(engine::downloads(self.tabs[0].view.as_ref().unwrap()));return false} if self.smoke&&s=="RiftReady"&&self.tabs.len()==1{click(hwnd,Favorite);click(hwnd,New);click(hwnd,Protect);click(hwnd,Game)} if let Some(t)=self.tabs.iter_mut().find(|t|t.id==id){t.title=s}},
+ Title(id,s)=>{if self.smoke&&s=="Resumed"{assert!(self.filter.count.get()>0);assert!(engine::downloads(self.tabs[0].view.as_ref().unwrap()));self.pop_out();let m=self.mini.as_ref().unwrap();assert_eq!(GetParent(m.tab.view.as_ref().unwrap().hwnd().0),m.hwnd);assert_ne!(GetWindowLongW(m.hwnd,GWL_EXSTYLE)as u32&WS_EX_TOPMOST,0);for (w,h) in [(240,200),(860,535),(480,334)]{SetWindowPos(m.hwnd,null_mut(),0,0,w,h,SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);let mut r=RECT::default();GetClientRect(m.hwnd,&mut r);let mut child=RECT::default();GetClientRect(m.tab.view.as_ref().unwrap().hwnd().0,&mut child);assert_eq!((child.right,child.bottom),(r.right,r.bottom-32));}mini::toggle_pin(m.hwnd);assert_eq!(GetWindowLongW(m.hwnd,GWL_EXSTYLE)as u32&WS_EX_TOPMOST,0);self.dock();assert!(self.mini.is_none());assert_eq!(GetParent(self.tabs[0].view.as_ref().unwrap().hwnd().0),hwnd);return false} if self.smoke&&s=="RiftReady"&&self.tabs.len()==1{click(hwnd,Favorite);click(hwnd,New);click(hwnd,Protect);click(hwnd,Game)} if let Some(t)=self.tabs.iter_mut().find(|t|t.id==id){if t.title==s{return true}t.title=s}},
  Paused(id,ok)=>{if self.smoke{assert!(ok);queue(Select(0));queue(Verify)} if let Some(t)=self.tabs.iter_mut().find(|t|t.id==id){if t.hidden.is_none()||t.protected{if let Some(v)=&t.view{engine::resume(v)}t.sleep=0}else{t.sleep=if ok{2}else{0};if !ok{return true}}}},
  Help=>self.notify("Ctrl + L   Dirección     Ctrl + T   Nueva pestaña\nCtrl + W   Cerrar         Ctrl + Tab   Siguiente\nCtrl + D   Favorito      Ctrl + B   Favoritos\nCtrl + J   Descargas   Ctrl + H   Historial\nF5   Recargar               Ctrl + ,   Ajustes\n\nGaming intenta suspender las pestañas ocultas sin audio. Protege las llamadas y los formularios importantes. Para añadir juegos, escribe un ejecutable por línea en juegos.txt en la carpeta de datos."),
  Verify=>{if self.smoke{assert!(self.tabs.len()==2&&self.gaming()&&self.tabs[1].protected&&i==0&&self.tabs[0].sleep==0&&entries(&self.config,"history").len()==1&&entries(&self.config,"favorites").len()==1);self.tabs[0].view.as_ref().unwrap().evaluate_script("document.title='Resumed'").unwrap();}}
@@ -722,7 +812,7 @@ fn main() {
         let hwnd = CreateWindowExW(
             0,
             class.as_ptr(),
-            wide("RIFT   /   0.3").as_ptr(),
+            wide("RIFT   /   0.4").as_ptr(),
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
@@ -779,6 +869,7 @@ fn main() {
             wide("Buscar o escribir una URL").as_ptr() as isize,
         );
         let mut app = App {
+            mini: None,
             search,
             win: Window(hwnd),
             edit,

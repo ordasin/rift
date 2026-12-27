@@ -4,13 +4,13 @@
 
 RIFT es un navegador experimental escrito en Rust para quienes quieren consultar una guía, mantener música de fondo o tener varias pestañas abiertas mientras juegan. Su función principal es **suspender las páginas ocultas y dejar que el usuario elija cuáles deben seguir activas**.
 
-[Descargar RIFT 0.3 para Windows x64](https://github.com/ordasin/rift/releases/download/v0.3.0/RIFT-0.3.exe) · [Notas de la versión](https://github.com/ordasin/rift/releases/tag/v0.3.0) · [Informar de un problema](https://github.com/ordasin/rift/issues)
+[Descargar RIFT 0.4 para Windows x64](https://github.com/ordasin/rift/releases/download/v0.4.0/RIFT-0.4.exe) · [Notas de la versión](https://github.com/ordasin/rift/releases/tag/v0.4.0) · [Informar de un problema](https://github.com/ordasin/rift/issues)
 
 ![Inicio de RIFT con buscador, accesos rápidos y monitor de recursos](docs/inicio.png)
 
 ## Primeros pasos
 
-1. Necesitas Windows x64 y [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). Si ya tienes el runtime, basta con descargar y ejecutar **RIFT-0.3.exe**. El binario es experimental y no está firmado.
+1. Necesitas Windows x64 y [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). Si ya tienes el runtime, basta con descargar y ejecutar **RIFT-0.4.exe**. El binario es experimental y no está firmado.
 2. Escribe una dirección o busca con DuckDuckGo. El inicio incluye accesos a Discord, YouTube, Twitch y Steam.
 3. En una pestaña que deba seguir funcionando, pulsa **Proteger**. Es recomendable para llamadas, descargas y formularios importantes.
 4. Activa **Gaming** o abre un juego reconocido. Las pestañas que WebView2 consiga suspender mostrarán **Zz**. Selecciona una para reanudarla.
@@ -19,8 +19,21 @@ RIFT es un navegador experimental escrito en Rust para quienes quieren consultar
 Puedes contrastar el archivo descargado con la huella SHA-256 publicada en las notas de versión mediante PowerShell.
 
 ~~~powershell
-Get-FileHash .\RIFT-0.3.exe -Algorithm SHA256
+Get-FileHash .\RIFT-0.4.exe -Algorithm SHA256
 ~~~
+
+## YouTube en una ventana flotante
+
+1. Abre un vídeo en la web de escritorio de YouTube y pulsa **Flotar** en la barra superior.
+2. La ventana se abre encima de las demás. Arrastra la barra de título para moverla y cualquier borde o esquina para cambiar su tamaño. El vídeo conserva su proporción. Si la ventana tiene otra forma, pueden aparecer bandas negras.
+3. Pulsa **Fijada** para permitir que otras ventanas la cubran y **Fijar** para mantenerla encima otra vez. Puedes minimizar RIFT y seguir usando otras aplicaciones.
+4. **Volver a RIFT**, **Volver** o la X del minirreproductor devuelven la misma vista a su pestaña. Mientras el vídeo está separado, la X de la ventana principal minimiza RIFT. Devuelve el vídeo para salir por completo.
+
+Se admite una ventana flotante a la vez en páginas de vídeo de escritorio de YouTube (ruta /watch). RIFT mueve la vista de WebView2 existente a otra ventana de Windows. Shorts, reproductores insertados y otras plataformas quedan fuera de esta función. La posición superior puede no funcionar sobre juegos en pantalla completa exclusiva.
+
+**YouTube Eco** se activa de forma predeterminada. Oculta el efecto ambiental, las recomendaciones laterales y los comentarios en las páginas compatibles. Pulsa **Eco · ON** para recuperar la vista completa o cambia la opción en **☰**. RIFT no modifica la resolución elegida por el reproductor. El resultado depende del vídeo, de la GPU y de la calidad automática de YouTube. Los cambios en la estructura de YouTube pueden afectar a estas funciones.
+
+[Consultar novedades, correcciones y pruebas de la versión 0.4.0](CHANGELOG.md)
 
 ## Cómo administra los recursos
 
@@ -68,7 +81,7 @@ En **☰** puedes cambiar el color, usar el fondo negro o de montaña, elegir un
 
 ## Privacidad y almacenamiento
 
-RIFT 0.3 conserva la carpeta de 0.2 para mantener los datos de quienes actualicen. Abre **%LOCALAPPDATA%\Rift\0.2** en el Explorador de Windows. Evita ejecutar ambas versiones a la vez.
+RIFT 0.4 conserva la carpeta de 0.2 para mantener los datos de quienes actualicen. Abre **%LOCALAPPDATA%\Rift\0.2** en el Explorador de Windows. Evita ejecutar ambas versiones a la vez.
 
 | Archivo o carpeta | Contenido |
 | --- | --- |
@@ -83,15 +96,15 @@ Desactivar el historial detiene el registro de nuevas direcciones. Borrar el his
 
 El monitor toma muestras cada cinco segundos. **MiB priv.** estima la RAM física privada de RIFT y sus procesos descendientes de WebView2. El menú muestra también la suma de los conjuntos de trabajo, que puede contabilizar memoria compartida varias veces. La CPU se calcula respecto a los procesadores lógicos disponibles. La memoria dedicada de vídeo queda fuera de esta medición.
 
-En una comparación local de la portada de YouTube con perfiles nuevos, la última muestra indicó **284 MiB privados con los ajustes normales del motor y 255 MiB con los ajustes de ahorro**. La suma de los conjuntos de trabajo fue de 683 y 660 MiB, respectivamente. Son observaciones de una prueba breve en un equipo. No se midieron vídeos en reproducción, sesiones iniciadas ni FPS en juegos. El consumo de CPU durante la carga fue variable.
+En una comparación local de la versión 0.3 en la portada de YouTube con perfiles nuevos, la última muestra indicó **284 MiB privados con los ajustes normales del motor y 255 MiB con los ajustes de ahorro**. La suma de los conjuntos de trabajo fue de 683 y 660 MiB, respectivamente. Son observaciones de una prueba breve en un equipo. No se midieron vídeos en reproducción, sesiones iniciadas ni FPS en juegos. El consumo de CPU durante la carga fue variable.
 
 ### Repetir la comparación
 
 Ejecuta cada variante por separado en una carpeta con permiso de escritura. Cada prueba abre la portada de YouTube con un perfil temporal, registra muestras cada tres segundos y se cierra. La primera fila corresponde al estado previo a la navegación. Los registros se amplían en cada ejecución y los perfiles de prueba quedan en la carpeta temporal de Windows.
 
 ~~~powershell
-Start-Process .\RIFT-0.3.exe -ArgumentList '--base' -Wait
-Start-Process .\RIFT-0.3.exe -ArgumentList '--bench' -Wait
+Start-Process .\RIFT-0.4.exe -ArgumentList '--base' -Wait
+Start-Process .\RIFT-0.4.exe -ArgumentList '--bench' -Wait
 Get-Content .\base.log, .\eco.log
 ~~~
 
@@ -106,6 +119,8 @@ RIFT usa el motor de Microsoft Edge WebView2, basado en Chromium. Rust gestiona 
 | [main.rs](src/main.rs) | Bucle de eventos Win32, acciones, navegación, configuración y ciclo de vida de pestañas. |
 | [ui.rs](src/ui.rs) | Dibujo con GDI y GDI+, iconos, ratón y menús. |
 | [engine.rs](src/engine.rs) | Eventos de WebView2, filtro de solicitudes, audio, descargas y suspensión. |
+| [mini.rs](src/mini.rs) y [mini.js](src/mini.js) | Ventana flotante, ajuste de tamaño y presentación del vídeo. |
+| [video.js](src/video.js) | Estilos reversibles de YouTube Eco. |
 | [perf.rs](src/perf.rs) | Medición de memoria y CPU, presión de memoria y detección de juegos. |
 | [build.rs](build.rs) y [rift.rc](rift.rc) | Integración del icono de Windows en el ejecutable. |
 
@@ -122,7 +137,7 @@ $p = Start-Process .\target\release\rift.exe -ArgumentList '--smoke' -Wait -Pass
 $p.ExitCode
 ~~~
 
-Las pruebas unitarias cubren navegación, reglas de suspensión, historial, favoritos y coincidencia de dominios. La prueba de integración utiliza una página local efímera y un perfil aislado. Comprueba el buscador, la gestión de pestañas, el filtro, la suspensión y reanudación, y la apertura del gestor de descargas. El código de salida 0 indica éxito y 42 indica que se agotó el tiempo.
+Las pruebas unitarias cubren navegación, reglas de suspensión, historial, favoritos y coincidencia de dominios. La prueba de integración utiliza una página local efímera y un perfil aislado. Comprueba el buscador, la gestión de pestañas, el filtro, la suspensión y reanudación, , la apertura del gestor de descargas, la separación de la vista web, la fijación, tres tamaños de ventana y el regreso a la pestaña. El código de salida 0 indica éxito y 42 indica que se agotó el tiempo.
 
 ## Informar de errores
 

@@ -28,9 +28,13 @@ impl Meter {
         let mut children = vec![];
         self.playing = false;
         while more != 0 {
-            let name = String::from_utf16_lossy(&entry.szExeFile)
-                .trim_end_matches('\0')
-                .to_lowercase();
+            let len = entry
+                .szExeFile
+                .iter()
+                .position(|v| *v == 0)
+                .unwrap_or(entry.szExeFile.len());
+            let mut name = String::from_utf16_lossy(&entry.szExeFile[..len]);
+            name.make_ascii_lowercase();
             self.playing |= matches!(
                 name.as_str(),
                 "cs2.exe"

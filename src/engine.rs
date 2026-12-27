@@ -163,3 +163,28 @@ pub unsafe fn directions(v: &WebView) -> (bool, bool) {
     let _ = web.CanGoForward(&mut b);
     (a.as_bool(), b.as_bool())
 }
+/// Apply only to the desktop watch page. Never change playback, codecs or quality.
+pub fn watch(url: &str) -> bool {
+    Url::parse(url).is_ok_and(|u| {
+        u.scheme() == "https"
+            && matches!(u.host_str(), Some("www.youtube.com" | "youtube.com"))
+            && u.path() == "/watch"
+    })
+}
+
+pub fn video_mode(v: &WebView, enabled: bool) {
+    let code = if enabled {
+        include_str!("video.js")
+    } else {
+        "document.querySelector('style[data-rift-video]')?.remove()"
+    };
+    let _ = v.evaluate_script(code);
+}
+
+#[test]
+fn desktop_video_only() {
+    assert!(watch("https://www.youtube.com/watch?v=demo"));
+    assert!(!watch("https://www.youtube.com/results?search_query=demo"));
+    assert!(!watch("https://www.youtube.com.example.org/watch?v=demo"));
+    assert!(!watch("https://example.org/watch?v=demo"));
+}

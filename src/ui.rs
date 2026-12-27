@@ -328,7 +328,8 @@ pub unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             hover(hwnd, index);
             if index.is_some() {
                 SetCursor(LoadCursorW(null_mut(), IDC_HAND));
-                SetTimer(hwnd, 78, 100, None);
+                let mut track = TRACKMOUSEEVENT {cbSize:size_of::<TRACKMOUSEEVENT>() as u32,dwFlags:TME_LEAVE,hwndTrack:hwnd,dwHoverTime:0};
+TrackMouseEvent(&mut track);
             }
             if msg == WM_LBUTTONDOWN && index.is_some() {
                 DOWN.with(|v| v.set(index));
@@ -352,15 +353,7 @@ pub unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             }
             0
         }
-        WM_TIMER if wp == 78 => {
-            let mut p = POINT::default();
-            GetCursorPos(&mut p);
-            if WindowFromPoint(p) != hwnd || HOT.with(Cell::get).is_none() {
-                KillTimer(hwnd, 78);
-                hover(hwnd, None)
-            }
-            0
-        }
+        0x02A3 /* WM_MOUSELEAVE */ => {hover(hwnd,None);0}
         WM_CAPTURECHANGED => {
             DOWN.with(|v| v.set(None));
             0

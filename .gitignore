@@ -1,0 +1,6 @@
+/target/
+*.exe
+*.log
+*.tmp
+state.json
+Profile/

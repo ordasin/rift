@@ -90,6 +90,8 @@ enum Action {
     Library(bool),
     Clear,
     Downloads,
+    /// Se ha abierto RIFT otra vez: se enseña esta ventana.
+    Raise,
     Changed(usize),
     Title(usize, String),
     Open(String),
@@ -285,6 +287,12 @@ struct App {
     slow: bool,
     scroll: Cell<usize>,
     section: Cell<usize>,
+    /// Historial o títulos todavía sin guardar. Van a disco cada pocos segundos, no a cada paso.
+    dirty: Cell<bool>,
+    /// Desde cuándo espera la interfaz por un aviso de una página.
+    stale: Option<Instant>,
+    /// Última distribución dibujada con una página: ancho, alto, tema y pestaña.
+    shown: Cell<(i32, i32, usize, usize)>,
     /// Fijo hasta cerrar: WebView2 exige que todas las pestañas compartan opciones.
     args: String,
     /// Pestañas cerradas en esta sesión, solo en memoria.
@@ -359,12 +367,29 @@ impl App {
     unsafe fn alert(&self, s: &str) {
         ask::tell(self.win.0, s);
     }
-    unsafe fn save(&self) -> bool {
+    /// Un corte de luz deja el archivo anterior o el nuevo, nunca uno a medias.
+    fn store(&self) -> bool {
+        use std::io::Write;
         let tmp = self.root.join("state.tmp");
-        if fs::write(&tmp, self.config.to_string())
+        let good = fs::File::create(&tmp)
+            .and_then(|mut f| {
+                f.write_all(self.config.to_string().as_bytes())?;
+                f.sync_all()
+            })
             .and_then(|_| fs::rename(tmp, self.root.join("state.json")))
-            .is_err()
-        {
+            .is_ok();
+        self.dirty.set(!good);
+        good
+    }
+    /// Guarda lo pendiente. Si el disco falla no interrumpe: se reintenta después.
+    fn settle(&mut self) {
+        if self.dirty.get() {
+            self.store();
+        }
+        self.remember_session();
+    }
+    unsafe fn save(&self) -> bool {
+        if !self.store() {
             self.alert("No se pudieron guardar los cambios.");
             return false;
         }
@@ -382,6 +407,9 @@ impl App {
         let Some(url) = url.filter(|u| allowed(u) && !t.title.is_empty()) else {
             return;
         };
+        if self.config["titles"][&url] == t.title.as_str() {
+            return;
+        }
         let title = json!(t.title);
         let known: std::collections::HashSet<_> = entries(&self.config, "history")
             .into_iter()
@@ -395,7 +423,7 @@ impl App {
             map.retain(|u, _| known.contains(u));
             // Muchas páginas cambian su título sin parar: a disco solo va el primero.
             if map.insert(url, title).is_none() {
-                self.save();
+                self.dirty.set(true);
             }
         }
     }
@@ -477,6 +505,7 @@ impl App {
             for kind in [pop::LIST, pop::TIP] {
                 pop::hide(kind);
             }
+            self.shown.take();
             let _ = v.set_bounds(wry::Rect {
                 position: wry::dpi::PhysicalPosition::new(0, 0).into(),
                 size: wry::dpi::PhysicalSize::new(w as u32, h as u32).into(),
@@ -524,7 +553,8 @@ impl App {
             .as_ref()
             .map(|v| engine::directions(v))
             .unwrap_or_default();
-        SCENE.with_borrow_mut(|s| {
+        let changed = SCENE.with_borrow_mut(|s| {
+            let before = (std::mem::take(&mut s.labels), std::mem::take(&mut s.tabs), (s.gaming, s.down, s.color));
             s.width = w;
             s.height = h;
             s.home = home;
@@ -532,12 +562,10 @@ impl App {
             s.bg = 0x010101;
             s.theme = theme;
             s.body = body;
-            s.labels.clear();
             s.rows.clear();
             s.looks.clear();
             s.progress = t.loading;
             s.down = down::progress();
-            s.tabs.clear();
             s.samples.clone_from(&self.meter.samples);
             s.gauges = Some(self.meter.gauges());
             s.add(rect(13, 10, 31, 24), "", -20, white, 0, Home);
@@ -547,7 +575,7 @@ impl App {
             let mut x = 56;
             for (n, tab) in self.tabs.iter().enumerate().take(pins) {
                 let active = n == self.active;
-                let icon = tab.icon.clone().or_else(|| design::known(s, &tab.url));
+                let icon = design::icon(s, &tab.url, &tab.icon);
                 s.tabs.insert(n, (icon, tab.audio, active));
                 s.add(
                     rect(x, 4, 36, 36),
@@ -589,7 +617,7 @@ impl App {
                     ""
                 };
                 let active = n == self.active;
-                let icon = tab.icon.clone().or_else(|| design::known(s, &tab.url));
+                let icon = design::icon(s, &tab.url, &tab.icon);
                 s.tabs.insert(n, (icon, tab.audio, active));
                 s.add(
                     rect(x, 4, width - 4, 36),
@@ -830,11 +858,20 @@ impl App {
             let mark = s.labels.iter().find(|l| l.0.top == 4 && matches!(l.5, Select(n) if n == self.active));
             let mark = mark.map(|l| (l.0.left + l.0.right) as f32 / 2.);
             anim::placed(self.win.0, s.labels.len(), self.panel != 0, mark);
+            s.changes(&before.0, &before.1).filter(|_| before.2 == (s.gaming, s.down, s.color))
         });
         if self.query.is_empty() {
             pop::hide(pop::LIST);
         }
-        InvalidateRect(self.win.0, null_mut(), 0);
+        // Con una página abierta y la misma distribución, solo se dibuja lo que cambia en la barra.
+        let now = if t.view.is_some() && self.panel == 0 { (w, h, theme, t.id) } else { (0, 0, 0, 0) };
+        if self.shown.replace(now) == now && now.0 > 0 {
+            for r in changed.unwrap_or_else(|| vec![rect(0, 0, w, BAR)]) {
+                InvalidateRect(self.win.0, &r, 0);
+            }
+        } else {
+            InvalidateRect(self.win.0, null_mut(), 0);
+        }
         if let Some(v) = &t.view {
             let inset = if IsZoomed(self.win.0) != 0 { 0 } else { 4 };
             let mut b = bounds(body - inset * 2, h - inset);
@@ -877,6 +914,12 @@ impl App {
         self.manage_views();
         self.open_or_focus(focus);
         self.remember_session();
+    }
+    /// Pone al día la interfaz tras uno o varios avisos seguidos de las páginas.
+    unsafe fn refresh(&mut self) {
+        self.stale = None;
+        self.manage_views();
+        self.open_or_focus(false);
     }
     /// Ajustes reversibles de YouTube. En la ventana flotante basta con 480p.
     unsafe fn tune(&self, t: &Tab, floating: bool) {
@@ -1065,6 +1108,7 @@ impl App {
         }
         let hwnd = self.win.0;
         let mut focus = false;
+        let passive = matches!(&a, Changed(_) | Title(..) | Favicon(..) | Audio(..));
         if matches!(
             &a,
             Go(_) | Open(_) | Link(..) | Popup(..) | Wide | External(_) | NewPrivate | Reopen | Select(_) | Close(_) | New | Home | Float | Dock | Settings | Submit
@@ -1073,6 +1117,7 @@ impl App {
         }
         match a{
  NoneOp|Chart(_)|Clock=>return true,
+ Raise=>{if IsIconic(hwnd)!=0{ShowWindow(hwnd,SW_RESTORE);}if cfg!(not(feature="probe")){SetForegroundWindow(hwnd);}return true},
  VideoFull(id,on)=>{if on{if self.tabs[i].id!=id{return true}self.enter_full(true)}else if self.full.as_ref().is_some_and(|f|f.id==id&&f.page){self.leave_full()}else{return true}},
  Wide=>{if self.full.is_some(){self.leave_full()}else{self.enter_full(false);if self.full.is_none(){return true}self.notify("Pulsa F11 para salir de la pantalla completa.")}},
  Popup(id,s,p)=>{let private=self.tabs.iter().chain(self.mini.iter().map(|m|&m.tab)).any(|t|t.id==id&&t.private);self.popup=Some(p);self.active=self.tabs.len();self.tabs.push(Tab{url:s,opener:id,private,..Default::default()});focus=true},
@@ -1120,6 +1165,7 @@ impl App {
  let old=self.gaming();
  self.meter.sample(&self.extra);
  self.manage_views();
+ self.settle();
  self.update();
  if IsIconic(hwnd)!=0{return true}
  if old!=self.gaming(){self.layout();return true}
@@ -1188,14 +1234,19 @@ impl App {
  OwnList=>{if !down::open_file(&self.root.join("bloqueo.txt")){self.notify("No se pudo abrir bloqueo.txt.")}else{self.notify("Escribe un dominio por línea y guarda. Se aplicará al volver a abrir RIFT.")}return true},
  Changed(id)=>{let record=self.on("record");if let Some(t)=self.tabs.iter_mut().find(|t|t.id==id){
  if let Some(u)=t.view.as_ref().and_then(|v|v.url().ok()).filter(|u|allowed(u)){
- t.url=u.clone();if record&&!t.private&&entries(&self.config,"history").first()!=Some(&u){remember(&mut self.config,"history",&u,false);self.save();}
+ t.url=u.clone();if record&&!t.private&&entries(&self.config,"history").first()!=Some(&u){remember(&mut self.config,"history",&u,false);self.dirty.set(true);}
  }}if let Some(t)=self.tabs.iter().find(|t|t.id==id){self.tune(t,false)}},
  Title(id,s)=>{if self.smoke&&s=="Resumed"{assert!(self.filter.count.get()>0);self.handle(Downloads);assert_eq!(self.panel,4);self.handle(Downloads);assert_eq!(self.panel,0);self.pop_out();let m=self.mini.as_ref().unwrap();assert_eq!(GetParent(m.tab.view.as_ref().unwrap().hwnd().0),m.hwnd);assert_ne!(GetWindowLongW(m.hwnd,GWL_EXSTYLE)as u32&WS_EX_TOPMOST,0);for (w,h) in [(240,200),(860,535),(480,334)]{SetWindowPos(m.hwnd,null_mut(),0,0,w,h,SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);let mut r=RECT::default();GetClientRect(m.hwnd,&mut r);let mut child=RECT::default();GetClientRect(m.tab.view.as_ref().unwrap().hwnd().0,&mut child);assert_eq!((child.right,child.bottom),(r.right-10,r.bottom-10));}mini::verify(m.hwnd);mini::verify_ghost(m.hwnd);mini::toggle_pin(m.hwnd);assert_eq!(GetWindowLongW(m.hwnd,GWL_EXSTYLE)as u32&WS_EX_TOPMOST,0);self.dock();assert!(self.mini.is_none());assert_eq!(GetParent(self.tabs[0].view.as_ref().unwrap().hwnd().0),hwnd);self.verify_session();return false} if self.smoke&&s=="RiftReady"&&self.tabs.len()==1{click(hwnd,Favorite);click(hwnd,New);queue(Protect);click(hwnd,Game)} if let Some(t)=self.tabs.iter_mut().find(|t|t.id==id){if t.title==s{return true}t.title=s}self.keep_title(id)},
  Paused(id,ok)=>{if self.smoke{assert!(ok);queue(Select(0));queue(Verify)} if let Some(t)=self.tabs.iter_mut().find(|t|t.id==id){if t.hidden.is_none()||t.protected{if let Some(v)=&t.view{engine::resume(v)}t.sleep=0}else{t.sleep=if ok{2}else{0};if !ok{return true}}}},
  Help=>self.alert("Ctrl + L   Dirección\nCtrl + T   Nueva pestaña\nCtrl + Shift + T   Reabrir pestaña cerrada\nCtrl + Shift + N   Nueva pestaña privada\nCtrl + W   Cerrar\nCtrl + Tab   Siguiente\nCtrl + D   Favorito\nCtrl + B   Favoritos\nCtrl + J   Descargas\nCtrl + H   Historial\nF5   Recargar\nF11   Pantalla completa\nCtrl + ,   Ajustes\n\nVentana flotante:\nCtrl + Alt + G   Ghost\nCtrl + Alt + P   Pausa\nRueda sobre su barra: opacidad\n\nGaming intenta suspender las pestañas ocultas sin audio. Protege las llamadas y los formularios importantes. Para añadir juegos, escribe un ejecutable por línea en juegos.txt en la carpeta de datos."),
  Verify=>{if self.smoke{assert!(self.tabs.len()==2&&self.gaming()&&self.tabs[1].protected&&i==0&&self.tabs[0].sleep==0&&entries(&self.config,"history").len()==1&&entries(&self.config,"favorites").len()==1);self.tabs[0].view.as_ref().unwrap().evaluate_script("document.title='Resumed'").unwrap();}}
  }
-        self.sync(focus);
+        if passive {
+            self.stale.get_or_insert_with(Instant::now);
+        } else {
+            self.stale = None;
+            self.sync(focus);
+        }
         true
     }
 }
@@ -1238,9 +1289,14 @@ fn main() {
         };
         fs::create_dir_all(&root).unwrap();
         let lock = session::lock(&root);
+        // Un cierre inesperado deja aquí su motivo. No sale del equipo.
+        let report = root.join("errores.txt");
+        std::panic::set_hook(Box::new(move |e| {
+            let _ = fs::write(&report, format!("RIFT {}\r\n{e}\r\n", env!("CARGO_PKG_VERSION")));
+        }));
         let link = system::argument();
-        // Con RIFT ya abierto, el enlace va a esa ventana y este proceso termina.
-        if lock.is_none() && link.as_ref().is_some_and(|u| system::hand_over(&root, u)) {
+        // Con RIFT ya abierto se usa esa ventana: dos a la vez gastarían el doble y se pisarían los ajustes.
+        if lock.is_none() && system::hand_over(&root, link.as_deref().unwrap_or("")) {
             return;
         }
         if !root.join("montana.png").exists() {
@@ -1262,10 +1318,16 @@ fn main() {
             .lines()
             .map(|s| s.trim().to_lowercase())
             .collect();
-        let config: Value = fs::read(root.join("state.json"))
-            .ok()
-            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-            .filter(|v| v.is_object())
+        let saved = fs::read(root.join("state.json")).ok();
+        let config = saved
+            .as_ref()
+            .and_then(|b| serde_json::from_slice::<Value>(b).ok())
+            .filter(|v| v.is_object());
+        if saved.is_some() && config.is_none() && lock.is_some() {
+            // Ajustes ilegibles: se apartan en lugar de escribir encima.
+            let _ = fs::rename(root.join("state.json"), root.join("state-roto.json"));
+        }
+        let config = config
             .unwrap_or_else(|| json!({"ads":true,"auto":true,"record":true,"meter":true,"idle":5}));
         let module = GetModuleHandleW(null_mut());
         let class = wide("RiftNative05");
@@ -1374,6 +1436,9 @@ fn main() {
             slow: false,
             scroll: Cell::new(0),
             section: Cell::new(0),
+            dirty: Cell::new(false),
+            stale: None,
+            shown: Cell::default(),
         };
         app.filter.on.set(app.on("ads"));
         let _ = app.filter.list.set(block::domains(
@@ -1500,6 +1565,14 @@ fn main() {
                     break 'outer;
                 }
             }
+            // Varios avisos seguidos se dibujan una sola vez, sin esperar más de 50 ms.
+            if app.stale.is_some_and(|t| {
+                t.elapsed().as_millis() >= 50
+                    || PeekMessageW(&mut msg, null_mut(), 0, 0, PM_NOREMOVE) == 0
+            }) {
+                app.refresh();
+                continue;
+            }
             if GetMessageW(&mut msg, null_mut(), 0, 0) <= 0 {
                 break;
             }
@@ -1550,6 +1623,7 @@ fn main() {
             APP.with(|a| a.set(null_mut()));
         }
         pop::hide(pop::LIST);
+        app.settle();
         app.end_session();
         down::clear();
         let ready = app.ready.take().filter(|_| !app.on("no_update"));

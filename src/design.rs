@@ -315,11 +315,12 @@ pub unsafe fn switch(dc: HDC, x: i32, y: i32, on: bool, color: u32) {
 pub unsafe fn assets(root: &std::path::Path) {
     let dir = root.join("design05");
     let _ = fs::create_dir_all(&dir);
-    let items: [(&str, &[u8]); 6] = [
+    let items: [(&str, &[u8]); 7] = [
         ("discord.png", include_bytes!("../assets/discord.png")),
         ("youtube.ico", include_bytes!("../assets/youtube.ico")),
         ("twitch.png", include_bytes!("../assets/twitch.png")),
         ("steam.ico", include_bytes!("../assets/steam.ico")),
+        ("github.png", include_bytes!("../assets/github.png")),
         ("phantom.png", include_bytes!("../assets/phantom.png")),
         ("ice.png", include_bytes!("../assets/ice.png")),
     ];
@@ -328,7 +329,7 @@ pub unsafe fn assets(root: &std::path::Path) {
         if !path.exists() {
             let _ = fs::write(&path, bytes);
         }
-        if i < 4 {
+        if i < 5 {
             let mut p = null_mut();
             GdipLoadImageFromFile(wide(&path.to_string_lossy()).as_ptr(), &mut p);
             SCENE.with_borrow_mut(|s| s.icons.push(Rc::new(Picture(p, None, false))));
@@ -580,11 +581,19 @@ pub fn plain(url: &str) -> String {
     if text.is_empty() { s.into() } else { text }
 }
 /// Icono incluido en RIFT para las webs de los accesos, sin tener que cargar la página.
+const GITHUB: &str = "github.com";
+/// Icono de una pestaña. El que envía GitHub es negro y no se vería en la barra.
+pub fn icon(s: &Scene, url: &str, own: &Option<Rc<Picture>>) -> Option<Rc<Picture>> {
+    let own = own.clone().filter(|_| sites::host(url) != GITHUB);
+    own.or_else(|| known(s, url))
+}
 pub fn known(s: &Scene, url: &str) -> Option<Rc<Picture>> {
     let host = sites::host(url);
     let n = SITES
         .iter()
         .position(|(_, u)| u.split('/').next() == Some(&host[..]));
+    // GitHub no es un acceso inicial: su icono va detrás de los que sí lo son.
+    let n = n.or((host == GITHUB).then_some(SITES.len()));
     n.and_then(|n| s.icons.get(n))
         .or_else(|| s.extra.get(&host))
         .cloned()
@@ -660,7 +669,7 @@ pub fn suggestions(
             Some((n, icon)) => (Select(n), icon),
             None => (Go(url), None),
         };
-        let pic = icon.or_else(|| SCENE.with_borrow(|s| known(s, &place)));
+        let pic = SCENE.with_borrow(|s| self::icon(s, &place, &icon));
         found.push((
             rank,
             Hit { kind: if old.is_some() { Kind::Search } else { kind }, text, note, pic, action },
@@ -951,7 +960,7 @@ impl App {
                 tile,
                 Select(n),
             );
-            let pic = t.icon.clone().or_else(|| known(s, &t.url));
+            let pic = icon(s, &t.url, &t.icon);
             s.look(|l| {
                 l.icon = "\u{e774}";
                 l.pic = pic;

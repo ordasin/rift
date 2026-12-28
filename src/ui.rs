@@ -147,7 +147,7 @@ pub struct Scene {
     /// Iconos de los accesos añadidos, por dominio.
     pub extra: std::collections::HashMap<String, Rc<design::Picture>>,
     pub samples: Vec<(f64, usize)>,
-    pub tabs: std::collections::HashMap<usize, (Option<Rc<design::Picture>>, bool, bool)>,
+    pub tabs: Tabs,
     pub width: i32,
     pub height: i32,
     pub color: u32,
@@ -167,9 +167,13 @@ pub struct Scene {
     thumbs: std::collections::HashMap<(usize, u32), Rc<design::Picture>>,
     /// Fondo ya escalado y su tamaño. Solo existe mientras se ve el inicio.
     ready: Cell<(HBITMAP, i32, i32)>,
-    pub labels: Vec<(RECT, String, i32, u32, u32, Action)>,
+    pub labels: Vec<Label>,
     pub bg: u32,
 }
+/// Zona, texto, tamaño, color, fondo y acción.
+pub type Label = (RECT, String, i32, u32, u32, Action);
+/// Icono, si suena y si es la abierta.
+pub type Tabs = std::collections::HashMap<usize, (Option<Rc<design::Picture>>, bool, bool)>;
 thread_local! {pub static SCENE:RefCell<Scene>=RefCell::new(Scene::default());}
 pub fn rgb(n: u32) -> u32 {
     (n >> 16) | (n & 0xff00) | ((n & 255) << 16)
@@ -577,6 +581,32 @@ impl Scene {
         DeleteDC(mem);
     }
     /// Dibuja solo lo que toca `clip`: pasar el ratón por un botón no repinta el fondo.
+    /// Zonas que cambian respecto a la distribución anterior. Nada si los elementos no son los mismos.
+    pub fn changes(&self, labels: &[Label], tabs: &Tabs) -> Option<Vec<RECT>> {
+        let spot = |r: &RECT| (r.left, r.top, r.right, r.bottom);
+        if labels.len() != self.labels.len() || tabs.len() != self.tabs.len() {
+            return None;
+        }
+        let mut out = vec![];
+        for (a, b) in labels.iter().zip(&self.labels) {
+            if spot(&a.0) != spot(&b.0) || std::mem::discriminant(&a.5) != std::mem::discriminant(&b.5) {
+                return None;
+            }
+            let same = match &b.5 {
+                Select(n) => match (tabs.get(n), self.tabs.get(n)) {
+                    (Some(x), Some(y)) => {
+                        (x.1, x.2) == (y.1, y.2) && x.0.as_ref().map(Rc::as_ptr) == y.0.as_ref().map(Rc::as_ptr)
+                    }
+                    (x, y) => x.is_none() && y.is_none(),
+                },
+                _ => true,
+            };
+            if !same || (&a.1, a.2, a.3, a.4) != (&b.1, b.2, b.3, b.4) {
+                out.push(b.0);
+            }
+        }
+        Some(out)
+    }
     unsafe fn paint(&self, dc: HDC, clip: &RECT) {
         let bar_only = clip.bottom <= BAR;
         let w = self.width;
@@ -1190,4 +1220,19 @@ pub unsafe fn menu(hwnd: HWND, items: Vec<(String, Action)>) {
     if let Some(n) = web_menu(hwnd, &rows) {
         queue(items[n as usize].1.clone())
     }
+}
+#[test]
+fn only_changes_are_drawn() {
+    let mut s = Scene::default();
+    s.add(rect(0, 4, 90, 36), "Uno", 14, 1, 0, Select(0));
+    s.add(rect(90, 4, 90, 36), "Dos", 14, 1, 0, Select(1));
+    let (old, tabs) = (s.labels.clone(), s.tabs.clone());
+    assert!(s.changes(&old, &tabs).unwrap().is_empty());
+    s.labels[1].1 = "Tres".into();
+    let zones = s.changes(&old, &tabs).unwrap();
+    assert!(zones.len() == 1 && zones[0].left == 90);
+    s.labels[0].0.right += 1;
+    assert!(s.changes(&old, &tabs).is_none());
+    s.labels.pop();
+    assert!(s.changes(&old, &tabs).is_none());
 }

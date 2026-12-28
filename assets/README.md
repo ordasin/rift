@@ -6,5 +6,6 @@ Los iconos de los accesos rápidos proceden de los sitios respectivos. Se incluy
 - [YouTube](https://www.youtube.com/) · [icono](https://m.youtube.com/static/favicon.ico)
 - [Twitch](https://www.twitch.tv/) · [icono](https://assets.twitch.tv/assets/favicon-32-5c61aa63605bca4f740d.png)
 - [Steam](https://store.steampowered.com/) · [icono](https://store.steampowered.com/favicon.ico)
+- [GitHub](https://github.com/) · marca de [Octicons](https://github.com/primer/octicons), en blanco
 
 Los fondos de montaña, aurora y hielo se generaron para el proyecto. El tema OLED y el logotipo se dibujan mediante código.

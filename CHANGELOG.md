@@ -1,5 +1,24 @@
 # Cambios de RIFT
 
+## 0.8.1 · Menos trabajo y más estabilidad
+
+### Rendimiento
+
+- **La barra solo dibuja lo que cambia.** Al pasar de una página a otra, el tiempo dedicado a dibujar baja de unos 86 ms a cerca de 8 ms en el equipo de prueba.
+- Los avisos seguidos de una página, como un título que parpadea, se dibujan juntos.
+- El historial y los títulos se guardan cada pocos segundos, no en cada paso.
+- Los fondos se generan entre un 10 y un 30 % más rápido.
+
+### Estabilidad
+
+- Abrir RIFT por segunda vez enseña la ventana que ya está abierta. Antes había dos a la vez y podían pisarse los ajustes.
+- Un corte de luz mientras se guarda ya no deja los ajustes a medias. Si el archivo está dañado, se aparta como `state-roto.json` en lugar de perderse.
+- Si RIFT se cierra por un fallo propio, deja el motivo en `errores.txt`, dentro de su carpeta de datos. No se envía a nadie.
+
+### Aspecto
+
+- GitHub muestra su icono real.
+
 ## 0.8.0 · Fondos vivos, cristal y pantalla completa
 
 ### Novedades

@@ -1,6 +1,6 @@
 # RIFT en imágenes
 
-[Volver al manual](../README.md) · [Descargar RIFT 0.8](https://github.com/ordasin/rift/releases/tag/v0.8.0) · [Registro de cambios](../CHANGELOG.md)
+[Volver al manual](../README.md) · [Descargar RIFT 0.8.1](https://github.com/ordasin/rift/releases/tag/v0.8.1) · [Registro de cambios](../CHANGELOG.md)
 
 ## Novedades de la 0.8
 

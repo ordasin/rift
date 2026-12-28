@@ -106,7 +106,7 @@ fn mark(root: &std::path::Path) -> usize {
 pub unsafe fn sign(hwnd: HWND, root: &std::path::Path) {
     SetPropW(hwnd, wide("RiftProfile").as_ptr(), mark(root) as _);
 }
-/// Entrega el enlace a la ventana que ya está abierta.
+/// Entrega el enlace a la ventana que ya está abierta. Vacío solo la enseña.
 pub unsafe fn hand_over(root: &std::path::Path, url: &str) -> bool {
     let (class, prop) = (wide("RiftNative05"), wide("RiftProfile"));
     let mut hwnd = null_mut();
@@ -142,7 +142,11 @@ pub unsafe fn hand_over(root: &std::path::Path, url: &str) -> bool {
 /// Cualquier programa puede enviar esto: solo se aceptan direcciones web.
 pub unsafe fn receive(lp: isize) -> bool {
     let d = &*(lp as *const COPYDATASTRUCT);
-    if d.dwData != LINK || d.cbData == 0 || d.cbData > 16384 || d.lpData.is_null() {
+    if d.dwData == LINK && d.cbData == 0 {
+        queue(Raise);
+        return true;
+    }
+    if d.dwData != LINK || d.cbData > 16384 || d.lpData.is_null() {
         return false;
     }
     let bytes = std::slice::from_raw_parts(d.lpData as *const u8, d.cbData as usize);

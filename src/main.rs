@@ -5,6 +5,7 @@ mod block;
 mod design;
 mod down;
 mod engine;
+mod hello;
 mod import;
 mod install;
 mod lang;
@@ -1737,9 +1738,11 @@ fn main() {
         if bench() {
             queue(Go("https://www.youtube.com/".into()))
         }
+        // `hello` lo deja la instalación: quien ya usaba RIFT no la ve.
+        let alive = smoke || bench() || app.lock.is_none() || !app.on("hello") || app.hello();
         let mut samples = 0;
         let mut msg = MSG::default();
-        'outer: loop {
+        'outer: while alive {
             while let Some(action) = QUEUE.with_borrow_mut(|q| q.pop_front()) {
                 if bench() && matches!(action, Tick) {
                     samples += 1;

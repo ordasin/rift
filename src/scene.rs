@@ -328,7 +328,7 @@ impl Order {
     }
 }
 /// Foto recortada al tamaño de la ventana. Tras la barra queda su reflejo.
-unsafe fn photo(path: &std::path::Path, w: i32, h: i32) -> Option<Vec<u32>> {
+pub unsafe fn photo(path: &std::path::Path, w: i32, h: i32) -> Option<Vec<u32>> {
     use windows_sys::Win32::Graphics::GdiPlus::*;
     let mut image = null_mut();
     if GdipLoadImageFromFile(wide(&path.to_string_lossy()).as_ptr(), &mut image) != 0 {

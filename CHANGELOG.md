@@ -1,5 +1,10 @@
 # Cambios de RIFT
 
+## 0.10.1 · Primera vez en RIFT
+
+- Al abrir RIFT por primera vez, una ventana te deja elegir el buscador, el tema y lo básico: bloquear anuncios, recuperar tus pestañas, detectar juegos y guardar el historial. Cada cambio se ve al momento, y todo se puede cambiar después en Ajustes.
+- Si ya usabas RIFT, no aparece y tus ajustes no cambian.
+
 ## 0.10.0
 
 ### Aspecto

@@ -242,6 +242,8 @@ pub unsafe fn offer(root: &Path, config: &mut Value, lock: &mut Option<fs::File>
     // Cerrar sin elegir nada no cuenta como respuesta.
     if end != setup::End::Closed || home().is_some() {
         config["setup"] = json!(true);
+        // Al abrirse por primera vez, RIFT pregunta el buscador y lo básico.
+        config["hello"] = json!(true);
     }
     if let Some(n) = lang {
         config["lang"] = json!(n);

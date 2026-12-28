@@ -1,5 +1,10 @@
 # Cambios de RIFT
 
+## 0.8.4 · Actualizaciones más rápidas
+
+- RIFT busca versiones nuevas **cada 3 horas** mientras está abierto. Antes esperaba 20.
+- Si el reloj del equipo se atrasa, la búsqueda ya no se queda parada.
+
 ## 0.8.3 · Avisos de actualización
 
 - RIFT se sigue actualizando solo y ahora **avisa al terminar**: la primera vez que se abre la versión nueva, dice a cuál se ha actualizado.

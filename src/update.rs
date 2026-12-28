@@ -9,7 +9,8 @@ use windows_sys::Win32::{Networking::WinHttp::*, Security::Cryptography::*};
 
 const LATEST: &str = "https://api.github.com/repos/ordasin/rift/releases/latest";
 const FILES: &str = "https://github.com/ordasin/rift/releases/download/";
-const DAY: u64 = 20 * 3600;
+/// Segundos entre dos consultas.
+const EVERY: u64 = 3 * 3600;
 
 pub enum News {
     /// No hay nada más nuevo.
@@ -132,7 +133,7 @@ fn offer(v: &Value, files: &str) -> Option<(String, String, String)> {
 fn verified(data: &[u8], sha: &str) -> bool {
     data.starts_with(b"MZ") && sha256(data).as_deref() == Some(sha)
 }
-/// `None` si no hay red o algo no cuadra: se intentará otro día.
+/// `None` si no hay red o algo no cuadra: se intentará más tarde.
 fn check(exe: &std::path::Path) -> Option<News> {
     let (latest, files) = source();
     let v: Value = serde_json::from_slice(&unsafe { get(&latest, 1 << 20) }?).ok()?;
@@ -204,7 +205,7 @@ impl App {
             }
         }
     }
-    /// Una vez al día y nunca durante una partida.
+    /// Cada tres horas y nunca durante una partida.
     pub unsafe fn update(&mut self) {
         if let Some(news) = NEWS.lock().ok().and_then(|mut n| n.take()) {
             match news {
@@ -237,7 +238,7 @@ impl App {
             || self.ready.is_some()
             || self.on("no_update")
             || self.gaming()
-            || now().saturating_sub(last) < DAY
+            || !due(last, now())
             || self.asked.is_some_and(|t| t.elapsed().as_secs() < 3600)
             || BUSY.swap(true, Ordering::SeqCst)
         {
@@ -252,6 +253,16 @@ impl App {
             BUSY.store(false, Ordering::SeqCst);
         });
     }
+}
+/// Si el reloj del equipo se ha atrasado, no hay que esperar a que alcance la última consulta.
+fn due(last: u64, now: u64) -> bool {
+    now < last || now - last >= EVERY
+}
+#[test]
+fn checks_every_three_hours() {
+    let t = 1_800_000_000;
+    assert!(due(0, t) && due(t, t + 3 * 3600) && due(t + 60, t));
+    assert!(!due(t, t) && !due(t, t + 3 * 3600 - 1));
 }
 #[test]
 fn versions() {

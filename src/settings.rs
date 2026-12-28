@@ -99,7 +99,7 @@ fn about(name: &str) -> &'static str {
         "Borrar historial…" => "No se puede deshacer",
         "Rendimiento" => "Gráficas de memoria y procesador",
         "Suma de procesos" => "Incluye memoria compartida",
-        "Actualizar solo" => "Busca una versión nueva cada día",
+        "Actualizar solo" => "Busca versiones nuevas cada 3 horas",
         "Versión" => "La que estás usando",
         "Atajos y ayuda" => "Todas las teclas de RIFT",
         _ => "",

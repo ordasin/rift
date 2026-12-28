@@ -16,6 +16,7 @@ mod perf;
 mod pop;
 mod session;
 mod settings;
+mod stage;
 mod sites;
 mod ui;
 use raw_window_handle::*;
@@ -540,12 +541,22 @@ impl App {
         } + if video && w >= 930 { 78 } else { 0 }
             + if video || floating { 76 } else { 0 };
         let addr = w - 168 - right;
-        MoveWindow(self.edit, 202, 59, (addr - 47).max(60), 24, 1);
         let body = w - match self.panel {
             0 => 0,
             3 => (w * 35 / 100).clamp(340, 440),
             _ => 292,
         };
+        // Antes de mover nada se guarda lo que se ve, para fundirlo con lo nuevo.
+        let was = SCENE.with_borrow(|s| (s.width, s.height, s.body, s.home));
+        let same = (was.0, was.1) == (w, h);
+        if !same {
+            anim::resized();
+        }
+        let smooth = same && !self.gaming() && anim::allowed();
+        let bar = if smooth { ui::seen(self.win.0, rect(0, 0, w, BAR)) } else { None };
+        let view = rect(0, BAR, w, h - BAR);
+        let old = if smooth && home && was.3 && was.2 != body { ui::seen(self.win.0, view) } else { None };
+        MoveWindow(self.edit, 202, 59, (addr - 47).max(60), 24, 1);
         let sw = (body - 48).min(660);
         let cy = (h + BAR) / 2 + 8;
         let sy = cy + 4;
@@ -558,7 +569,7 @@ impl App {
             .as_ref()
             .map(|v| engine::directions(v))
             .unwrap_or_default();
-        let (changed, turn) = SCENE.with_borrow_mut(|s| {
+        let (changed, turn, tabs) = SCENE.with_borrow_mut(|s| {
             let before = (std::mem::take(&mut s.labels), std::mem::take(&mut s.tabs), (s.gaming, s.down, s.color), std::mem::take(&mut s.looks), s.progress);
             s.width = w;
             s.height = h;
@@ -868,8 +879,28 @@ impl App {
             if let Some(z) = zones.as_mut().filter(|_| before.4 != s.progress) {
                 z.push(rect(0, BAR - 3, w, 3));
             }
-            (zones, s.turn)
+            let open = |t: &ui::Tabs| t.iter().find(|t| t.1 .2).map(|t| *t.0);
+            (zones, s.turn, before.1.len() != s.tabs.len() || open(&before.1) != open(&s.tabs))
         });
+        // Las pestañas que se abren, se cierran o se eligen cambian con suavidad.
+        let bar = match bar {
+            Some(c) if !tabs => {
+                c.free();
+                None
+            }
+            c => c,
+        };
+        let mut fades = vec![(rect(0, 0, w, BAR), bar, 150.)];
+        if let Some(old) = old {
+            if was.2 == w || body == w {
+                let field = stage::Field(self.search, (body - sw) / 2 + 49, sy + 14, sw - 72);
+                anim::stage(self.win.0, stage::Stage::new(old, (w, h), (was.2, body), field));
+            } else {
+                // De un panel a otro.
+                fades.push((view, Some(old), 200.));
+            }
+        }
+        anim::fade(self.win.0, fades);
         if self.query.is_empty() {
             pop::hide(pop::LIST);
         }

@@ -1,5 +1,13 @@
 # Cambios de RIFT
 
+## 0.8.5 · Movimiento continuo
+
+- Al abrir o cerrar un panel en el inicio, el logo, el buscador y los accesos **se desplazan hasta su sitio** en vez de saltar.
+- Los paneles entran con un fundido y un movimiento más fino que un píxel. En el inicio también **salen con animación**; antes desaparecían de golpe.
+- Las secciones de los ajustes se funden de una a otra.
+- Las pestañas se abren, se cierran y se cambian con una transición corta.
+- Cada fotograma dibuja solo la zona que se mueve.
+
 ## 0.8.4 · Actualizaciones más rápidas
 
 - RIFT busca versiones nuevas **cada 3 horas** mientras está abierto. Antes esperaba 20.

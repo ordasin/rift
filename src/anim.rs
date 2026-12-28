@@ -3,6 +3,7 @@
 //! En reposo no gasta nada.
 use super::*;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+use stage::{Field, Stage};
 use ui::HOT;
 use windows_sys::Wdk::Graphics::Direct3D::*;
 
@@ -11,7 +12,8 @@ pub const FRAME: u32 = WM_APP + 78;
 static LIVE: AtomicUsize = AtomicUsize::new(0);
 /// Hay un fotograma pendiente: no se acumulan si la ventana va con retraso.
 static WAIT: AtomicBool = AtomicBool::new(false);
-const SLIDE: f32 = 30.;
+pub const SLIDE: f32 = 36.;
+const PANEL: f32 = 220.;
 #[derive(Default)]
 struct State {
     hwnd: HWND,
@@ -29,25 +31,27 @@ struct State {
     /// Ancho a la izquierda del panel que no se mueve.
     still: i32,
     mark: Option<(f32, f32)>,
-    /// Imagen anterior de la ventana. El reloj empieza con el primer fotograma.
-    fade: Option<(Canvas, Option<Instant>)>,
-    /// Zona ya dibujada que se mueve o se funde, sin volver a dibujar nada.
-    shot: Option<(Canvas, RECT)>,
+    fades: Vec<Fade>,
+    stage: Option<Stage>,
+    ground: Ground,
+    /// Panel ya dibujado que se mueve, y lo que había antes en su sitio.
+    shot: Option<Canvas>,
+    base: Option<Canvas>,
     held: bool,
     bar: f32,
 }
 thread_local! {static S: RefCell<State> = RefCell::default();}
 
 /// Windows permite pedir menos movimiento, y durante una partida no se anima nada.
-unsafe fn allowed() -> bool {
+pub unsafe fn allowed() -> bool {
     let mut on = 1i32;
     SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &mut on as *mut i32 as _, 0);
     on != 0 && !SCENE.with(|s| s.try_borrow().is_ok_and(|s| s.gaming))
 }
-fn ease(t: f32) -> f32 {
+pub fn ease(t: f32) -> f32 {
     1. - (1. - t.clamp(0., 1.)).powi(3)
 }
-fn past(t: Instant, ms: f32) -> f32 {
+pub fn past(t: Instant, ms: f32) -> f32 {
     (t.elapsed().as_secs_f32() * 1000. / ms).min(1.)
 }
 /// Sigue el refresco del monitor en el que está la ventana, sea cual sea.
@@ -94,10 +98,57 @@ impl Drop for Pace {
         }
     }
 }
+/// Qué se dibuja: todo, solo el fondo, o solo el contenido sobre un color liso.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub enum Ground {
+    #[default]
+    Full,
+    Bare,
+    Flat(u32),
+}
+pub fn ground<T>(g: Ground, make: impl FnOnce() -> T) -> T {
+    S.with_borrow_mut(|s| s.ground = g);
+    let made = make();
+    S.with_borrow_mut(|s| s.ground = Ground::Full);
+    made
+}
+/// Zona de la ventana que pasa de una imagen a otra. El reloj empieza con el primer fotograma.
+struct Fade {
+    area: RECT,
+    old: Canvas,
+    new: Option<Canvas>,
+    since: Option<Instant>,
+    ms: f32,
+}
+impl Fade {
+    unsafe fn free(self) {
+        self.old.free();
+        if let Some(c) = self.new {
+            c.free();
+        }
+    }
+    fn done(&self) -> bool {
+        self.since.is_some_and(|t| past(t, self.ms) >= 1.)
+    }
+}
 impl State {
+    /// Las imágenes nuevas dejan de valer: se repiten a partir de lo que haya ahora.
     unsafe fn drop_shot(&mut self) {
-        if let Some((image, _)) = self.shot.take() {
-            image.free();
+        for c in self.fades.iter_mut().filter_map(|f| f.new.take()).chain(self.shot.take()) {
+            c.free();
+        }
+        if let Some(s) = &mut self.stage {
+            s.forget();
+        }
+    }
+    fn known(&self) -> bool {
+        self.shot.is_some()
+            || self.fades.iter().any(|f| f.new.is_some())
+            || self.stage.as_ref().is_some_and(Stage::ready)
+    }
+    unsafe fn drop_base(&mut self) {
+        if let Some(c) = self.base.take() {
+            c.free();
         }
     }
     unsafe fn run(&mut self) {
@@ -150,7 +201,7 @@ pub unsafe fn placed(hwnd: HWND, count: usize, open: bool, mark: Option<f32>) {
             s.panel = Some(Instant::now());
             s.fresh = true;
             s.still = 0;
-            s.drop_shot();
+            s.drop_base();
             s.run();
         }
         s.open = open;
@@ -171,22 +222,20 @@ pub fn mark() -> Option<i32> {
 /// Cambia el contenido del panel sin mover su columna de iconos.
 pub unsafe fn turn(hwnd: HWND) {
     let smooth = allowed();
+    let side = SCENE.with_borrow(side);
+    let base = if smooth { ui::seen(hwnd, side) } else { None };
     S.with_borrow_mut(|s| {
         if smooth {
             s.hwnd = hwnd;
             s.still = 62;
             s.drop_shot();
+            s.drop_base();
+            s.base = base;
             s.panel = Some(Instant::now());
             s.fresh = true;
             s.run();
         }
     })
-}
-pub fn still() -> i32 {
-    S.with_borrow(|s| s.still)
-}
-pub fn slide() -> i32 {
-    S.with_borrow(|s| s.panel.filter(|_| !s.held).map_or(0, |t| (SLIDE * (1. - ease(past(t, 190.)))) as i32))
 }
 pub fn hold(on: bool) {
     S.with_borrow_mut(|s| s.held = on)
@@ -194,31 +243,82 @@ pub fn hold(on: bool) {
 pub fn held() -> bool {
     S.with_borrow(|s| s.held)
 }
-/// Funde la imagen anterior de la ventana con la nueva.
-pub unsafe fn fade(hwnd: HWND, image: Option<Canvas>) {
+/// Funde cada imagen anterior con lo que se dibuje ahora en su zona.
+pub unsafe fn fade(hwnd: HWND, list: Vec<(RECT, Option<Canvas>, f32)>) {
     let smooth = allowed();
+    let mut field = None;
     S.with_borrow_mut(|s| {
-        if let Some(old) = s.fade.take() {
-            old.0.free();
+        for (area, old, ms) in list {
+            let Some(old) = old else { continue };
+            if !smooth || old.bits.is_null() {
+                old.free();
+                continue;
+            }
+            // Lo que se ve ahora ya incluye los fundidos a medias de esa zona.
+            let (gone, keep) = std::mem::take(&mut s.fades).into_iter().partition(|f| meet(&f.area, &area).is_some());
+            s.fades = keep;
+            gone.into_iter().for_each(|f: Fade| f.free());
+            if area.bottom > BAR {
+                field = s.stage.take().map(|old| {
+                    let f = old.target();
+                    old.free();
+                    f
+                });
+            }
+            s.fades.push(Fade { area, old, new: None, since: None, ms });
+            s.hwnd = hwnd;
+            s.dirty = false;
+            s.run();
         }
+    });
+    if let Some(f) = field {
+        place(f);
+    }
+}
+/// El inicio se recoloca y el panel entra o sale a la vez.
+pub unsafe fn stage(hwnd: HWND, new: Stage) {
+    let field = new.field();
+    S.with_borrow_mut(|s| {
+        std::mem::take(&mut s.fades).into_iter().filter(|f| f.area.top >= BAR).for_each(|f| f.free());
+        if let Some(old) = s.stage.replace(new) {
+            old.free();
+        }
+        s.panel = None;
         s.drop_shot();
-        let Some(image) = image else { return };
-        if !smooth || image.bits.is_null() {
-            image.free();
-            return;
-        }
-        s.hwnd = hwnd;
-        s.fade = Some((image, None));
+        s.drop_base();
         s.dirty = false;
+        s.hwnd = hwnd;
         s.run();
+    });
+    place(field);
+}
+unsafe fn place(Field(field, x, y, w): Field) {
+    SetWindowPos(field, null_mut(), x, y, w, 24, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+pub fn drawing() -> Ground {
+    S.with_borrow(|s| s.ground)
+}
+/// Con otro tamaño de ventana, las imágenes guardadas no sirven.
+pub unsafe fn resized() {
+    S.with_borrow_mut(|s| {
+        std::mem::take(&mut s.fades).into_iter().for_each(|f| f.free());
+        if let Some(old) = s.stage.take() {
+            old.free();
+        }
+        s.panel = None;
+        s.drop_shot();
+        s.drop_base();
     })
 }
-unsafe fn copy(dc: HDC, image: &Canvas, to: (i32, i32, i32, i32), from: (i32, i32)) {
-    let mem = CreateCompatibleDC(dc);
-    let old = SelectObject(mem, image.bmp);
-    BitBlt(dc, to.0, to.1, to.2, to.3, mem, from.0, from.1, SRCCOPY);
-    SelectObject(mem, old);
-    DeleteDC(mem);
+pub fn meet(a: &RECT, b: &RECT) -> Option<RECT> {
+    let r = RECT { left: a.left.max(b.left), top: a.top.max(b.top), right: a.right.min(b.right), bottom: a.bottom.min(b.bottom) };
+    (r.left < r.right && r.top < r.bottom).then_some(r)
+}
+fn within(a: &RECT, b: &RECT) -> bool {
+    a.left >= b.left && a.top >= b.top && a.right <= b.right && a.bottom <= b.bottom
+}
+fn side(s: &Scene) -> RECT {
+    rect(s.body, BAR, s.width - s.body, s.height - BAR)
 }
 /// Mezcla dos filas. `n` va de 0 (todo `a`) a 256 (todo `b`).
 fn blend(out: &mut [u8], a: &[u8], b: &[u8], n: u16) {
@@ -226,24 +326,29 @@ fn blend(out: &mut [u8], a: &[u8], b: &[u8], n: u16) {
         *o = ((*a as u16 * (256 - n) + *b as u16 * n) >> 8) as u8;
     }
 }
-/// Funde `clip` de dos imágenes de la ventana en la esquina de `out`, repartido entre núcleos.
-unsafe fn melt(out: &Canvas, a: &Canvas, b: &Canvas, clip: &RECT, n: u16) {
-    GdiFlush();
-    let (w, h) = ((clip.right - clip.left) as usize, (clip.bottom - clip.top) as usize);
-    let line = |c: &Canvas, x: usize, y: usize| {
-        std::slice::from_raw_parts(c.bits.add(y * c.w as usize + x).cast::<u8>(), w * 4)
-    };
-    let (x, y) = (clip.left as usize, clip.top as usize);
-    let rows: Vec<_> = (0..h).map(|i| (line(a, x, y + i), line(b, x, y + i))).collect();
+/// Como `blend`, sobre lo que ya hay en la fila.
+fn cover(out: &mut [u8], b: &[u8], n: u16) {
+    for (o, b) in out.iter_mut().zip(b) {
+        *o = ((*o as u16 * (256 - n) + *b as u16 * n) >> 8) as u8;
+    }
+}
+pub unsafe fn row<'a>(c: &Canvas, x: i32, y: i32, w: i32) -> &'a [u8] {
+    std::slice::from_raw_parts(c.bits.add((y * c.w + x) as usize).cast::<u8>(), w as usize * 4)
+}
+/// Rellena `part` fila a fila, repartido entre núcleos. `out` empieza en la esquina de `clip`.
+pub unsafe fn rows(out: &Canvas, clip: &RECT, part: &RECT, make: &(dyn Fn(i32, &mut [u8]) + Sync)) {
+    let (w, h) = ((part.right - part.left) as usize, (part.bottom - part.top) as usize);
     let stride = out.w as usize * 4;
-    let all = std::slice::from_raw_parts_mut(out.bits.cast::<u8>(), stride * h);
+    let skip = (part.left - clip.left) as usize * 4;
+    let first = out.bits.cast::<u8>().add((part.top - clip.top) as usize * stride);
+    let all = std::slice::from_raw_parts_mut(first, stride * h);
     let team = if w * h < 200_000 { 1 } else { std::thread::available_parallelism().map_or(1, usize::from).min(4) };
-    let part = h.div_ceil(team).max(1);
+    let each = h.div_ceil(team).max(1);
     std::thread::scope(|s| {
-        let mut jobs = all.chunks_mut(stride * part).zip(rows.chunks(part)).map(|(out, rows)| {
+        let mut jobs = all.chunks_mut(stride * each).enumerate().map(|(k, lines)| {
             move || {
-                for (out, (a, b)) in out.chunks_mut(stride).zip(rows) {
-                    blend(&mut out[..w * 4], a, b, n);
+                for (i, line) in lines.chunks_mut(stride).enumerate() {
+                    make(part.top + (k * each + i) as i32, &mut line[skip..skip + w * 4]);
                 }
             }
         });
@@ -256,90 +361,185 @@ unsafe fn melt(out: &Canvas, a: &Canvas, b: &Canvas, clip: &RECT, n: u16) {
         }
     });
 }
-/// Dibuja un fotograma de un fundido o de un panel a partir de imágenes ya hechas.
-pub unsafe fn replay(dc: HDC, clip: &RECT, s: &Scene, out: &Canvas) -> bool {
-    let whole = rect(0, 0, s.width, s.height);
-    let side = rect(s.body, BAR, s.width - s.body, s.height - BAR);
-    let (fading, sliding) = S.with_borrow(|v| {
-        (v.fade.is_some_and(|(c, _)| (c.w, c.h) == (s.width, s.height)), v.panel.is_some())
-    });
-    let area = if fading { whole } else { side };
-    let part = clip.left > area.left || clip.top > area.top || clip.right < area.right || clip.bottom < area.bottom;
-    S.with_borrow_mut(|v| v.dirty |= part && !v.ticking);
-    let inside = |a: &RECT, b: &RECT| {
-        a.left >= b.left && a.top >= b.top && a.right <= b.right && a.bottom <= b.bottom
-    };
-    if side.right <= side.left || side.bottom <= side.top {
-        if !fading {
-            return false;
+/// Una fila del panel: lo de antes, y encima el contenido nuevo desplazado con precisión de subpíxel.
+/// `shift` va en 1/256 de píxel y `n` es la opacidad, de 0 a 256.
+fn glide(out: &mut [u8], base: &[u8], shot: &[u8], still: usize, shift: usize, n: u16) {
+    out.copy_from_slice(base);
+    drift(out, shot, still, shift, n);
+}
+/// Igual, sobre lo que ya hay en la fila.
+pub fn drift(out: &mut [u8], shot: &[u8], still: usize, shift: usize, n: u16) {
+    let end = out.len();
+    let still = (still * 4).min(end);
+    out[..still].copy_from_slice(&shot[..still]);
+    let (px, part) = (shift / 256 * 4, (shift % 256) as u16);
+    let from = still + px;
+    if from + 4 >= end {
+        return;
+    }
+    if part == 0 {
+        cover(&mut out[from..], &shot[still..end - px], n);
+        return;
+    }
+    // Cada píxel cae entre dos: se reparte según la distancia.
+    let mut line = [0u8; 4 * 1024];
+    let (mut at, mut src) = (from + 4, still + 4);
+    while at < end {
+        let k = (end - at).min(line.len());
+        blend(&mut line[..k], &shot[src..src + k], &shot[src - 4..src - 4 + k], part);
+        cover(&mut out[at..at + k], &line[..k], n);
+        at += k;
+        src += k;
+    }
+}
+/// Copia de una zona del dibujo en curso.
+unsafe fn lift(out: &Canvas, clip: &RECT, area: &RECT) -> Canvas {
+    let c = Canvas::new(area.right - area.left, area.bottom - area.top);
+    if !c.bits.is_null() {
+        for y in 0..c.h {
+            let from = out.bits.add(((area.top - clip.top + y) * out.w + area.left - clip.left) as usize);
+            std::ptr::copy_nonoverlapping(from, c.bits.add((y * c.w) as usize), c.w as usize);
         }
     }
-    if fading && inside(clip, &whole) && !out.bits.is_null() {
-        let shot = shot(s, whole);
-        if shot.bits.is_null() {
-            return false;
-        }
-        let (old, t) = S.with_borrow_mut(|v| {
-            let f = v.fade.as_mut().unwrap();
-            (f.0, *f.1.get_or_insert_with(Instant::now))
-        });
-        melt(out, &old, &shot, clip, (256. * ease(past(t, 260.))) as u16);
-    } else if sliding && inside(clip, &side) {
-        let shot = shot(s, side);
-        compose(dc, s, &shot, &side);
-        return true;
-    } else if sliding && inside(&side, clip) {
-        // Se dibuja todo una vez y de ahí sale la imagen del panel que se va a mover.
+    c
+}
+/// Dibuja un fotograma a partir de imágenes ya hechas. `out` es el mapa de bits de `dc`.
+pub unsafe fn replay(dc: HDC, clip: &RECT, s: &Scene, out: &Canvas) -> bool {
+    let side = side(s);
+    let (mut fades, sliding) = S.with_borrow(|v| (v.fades.iter().map(|f| f.area).collect::<Vec<_>>(), v.panel.is_some()));
+    fades.retain(|a| meet(a, clip).is_some());
+    let sliding = sliding && meet(&side, clip).is_some();
+    let stage = S.with_borrow(|v| v.stage.as_ref().map(|p| p.area)).filter(|a| meet(a, clip).is_some());
+    if fades.is_empty() && !sliding && stage.is_none() || out.bits.is_null() {
+        return false;
+    }
+    S.with_borrow_mut(|v| {
+        v.dirty |= v.known() && !v.ticking;
+    });
+    let direct = fades.iter().chain(&stage).any(|a| within(clip, a)) || fades.is_empty() && stage.is_none() && within(clip, &side);
+    if !direct {
         hold(true);
         s.paint(dc, clip);
         hold(false);
-        let image = Canvas::new(side.right - side.left, side.bottom - side.top);
-        let mem = CreateCompatibleDC(dc);
-        let old = SelectObject(mem, image.bmp);
-        BitBlt(mem, 0, 0, image.w, image.h, dc, side.left, side.top, SRCCOPY);
-        SelectObject(mem, old);
-        DeleteDC(mem);
-        S.with_borrow_mut(|v| {
-            v.drop_shot();
-            v.shot = Some((image, side));
+        GdiFlush();
+    }
+    // Imagen nueva de una zona, hecha una sola vez por animación.
+    let fresh = |area: &RECT| if !direct && within(area, clip) { lift(out, clip, area) } else { s.capture(*area) };
+    for area in &fades {
+        let missing = S.with_borrow(|v| v.fades.iter().any(|f| EqualRect(&f.area, area) != 0 && f.new.is_none()));
+        let made = missing.then(|| fresh(area));
+        let Some((old, new, n)) = S.with_borrow_mut(|v| {
+            let f = v.fades.iter_mut().find(|f| EqualRect(&f.area, area) != 0)?;
+            if made.is_some() {
+                f.new = made;
+            }
+            let t = *f.since.get_or_insert_with(Instant::now);
+            Some((f.old, f.new?, (256. * ease(past(t, f.ms))) as u16))
+        }) else {
+            continue;
+        };
+        let Some(part) = meet(area, clip).filter(|_| !new.bits.is_null()) else { continue };
+        let (old, new) = (Shared(old), Shared(new));
+        GdiFlush();
+        rows(out, clip, &part, &|y, line| {
+            let (old, new) = (&old, &new);
+            let (x, y, w) = (part.left - area.left, y - area.top, part.right - part.left);
+            unsafe { blend(line, row(&old.0, x, y, w), row(&new.0, x, y, w), n) }
         });
-        compose(dc, s, &image, &side);
-    } else {
-        return false;
+    }
+    if let Some((area, part)) = stage.and_then(|a| Some((a, meet(&a, clip)?))) {
+        // Mientras se prepara queda fuera del estado, que el dibujo también consulta.
+        if let Some(mut p) = S.with_borrow_mut(|v| v.stage.take()) {
+            if !p.ready() {
+                p.fill(fresh(&area), s);
+            }
+            S.with_borrow_mut(|v| v.stage = Some(p));
+        }
+        GdiFlush();
+        S.with_borrow(|v| {
+            if let Some(p) = &v.stage {
+                p.draw(out, clip, &part);
+            }
+        });
+    }
+    if sliding && !fades.iter().any(|a| within(&side, a)) {
+        slide(clip, s, out, &side, &fresh);
     }
     if clip.top < 44 {
         s.draw_mark(dc);
     }
     true
 }
-/// Imagen de `area`, hecha una sola vez por animación.
-unsafe fn shot(s: &Scene, area: RECT) -> Canvas {
-    let spot = |r: &RECT| (r.left, r.top, r.right, r.bottom);
-    if let Some((image, _)) = S.with_borrow(|v| v.shot.filter(|(_, r)| spot(r) == spot(&area))) {
-        return image;
+/// Los hilos solo leen estas imágenes, y terminan antes de que nadie las libere.
+pub struct Shared(pub Canvas);
+unsafe impl Sync for Shared {}
+unsafe fn slide(clip: &RECT, s: &Scene, out: &Canvas, area: &RECT, fresh: &dyn Fn(&RECT) -> Canvas) {
+    let (w, h) = (area.right - area.left, area.bottom - area.top);
+    if S.with_borrow(|v| v.shot.is_none()) {
+        let made = fresh(area);
+        S.with_borrow_mut(|v| v.shot = Some(made));
     }
-    let image = s.capture(area);
-    S.with_borrow_mut(|v| {
-        v.drop_shot();
-        v.shot = Some((image, area));
-    });
-    image
-}
-/// Lo que queda a la izquierda no se mueve, y el hueco enseña el fondo del panel.
-unsafe fn compose(dc: HDC, s: &Scene, shot: &Canvas, area: &RECT) {
-    S.with_borrow_mut(|v| {
+    if S.with_borrow(|v| v.base.is_none_or(|b| (b.w, b.h) != (w, h))) {
+        // Sobre una página no hay imagen anterior: aparece sobre el fondo del panel.
+        let c = Canvas::new(w, h);
+        let dc = CreateCompatibleDC(null_mut());
+        let old = SelectObject(dc, c.bmp);
+        SetViewportOrgEx(dc, -area.left, -area.top, null_mut());
+        s.draw_pane(dc, *area);
+        SelectObject(dc, old);
+        DeleteDC(dc);
+        S.with_borrow_mut(|v| {
+            v.drop_base();
+            v.base = Some(c);
+        });
+    }
+    let Some((shot, base, still, t)) = S.with_borrow_mut(|v| {
         if std::mem::take(&mut v.fresh) {
             v.panel = Some(Instant::now());
             v.dirty = false;
         }
+        Some((v.shot?, v.base?, v.still, ease(past(v.panel?, PANEL))))
+    }) else {
+        return;
+    };
+    let whole = rect(area.left, area.top, w, h);
+    if shot.bits.is_null() || base.bits.is_null() {
+        return;
+    }
+    let Some(part) = meet(&whole, clip) else { return };
+    let shift = (SLIDE * 256. * (1. - t)) as usize;
+    let (shot, base) = (Shared(shot), Shared(base));
+    GdiFlush();
+    rows(out, clip, &part, &|y, line| {
+        let (shot, base) = (&shot, &base);
+        let y = y - area.top;
+        let (base, shot, n) = unsafe { (row(&base.0, 0, y, w), row(&shot.0, 0, y, w), (256. * t) as u16) };
+        if line.len() == base.len() {
+            glide(line, base, shot, still as usize, shift, n);
+        } else {
+            // El desplazamiento cruza la fila entera, aunque solo haga falta un trozo.
+            let mut all = vec![0u8; base.len()];
+            glide(&mut all, base, shot, still as usize, shift, n);
+            let x = (part.left - area.left) as usize * 4;
+            line.copy_from_slice(&all[x..x + line.len()]);
+        }
     });
-    let still = still();
-    let edge = area.left + still;
-    let shift = slide();
-    let tall = area.bottom - BAR;
-    copy(dc, shot, (area.left, BAR, still, tall), (0, 0));
-    s.draw_pane(dc, rect(edge, BAR, shift, tall));
-    copy(dc, shot, (edge + shift, BAR, area.right - edge - shift, tall), (still, 0));
+}
+#[test]
+fn glides_exactly() {
+    let shot: Vec<u8> = (0..160).map(|i| (i / 4 * 5) as u8).collect();
+    let base = vec![9u8; 160];
+    let mut out = vec![0u8; 160];
+    glide(&mut out, &base, &shot, 3, 0, 256);
+    assert_eq!(out, shot);
+    glide(&mut out, &base, &shot, 3, 5 * 256, 256);
+    assert_eq!((&out[..12], &out[12..32], &out[32..]), (&shot[..12], &base[12..32], &shot[12..140]));
+    // A medio píxel, cada punto queda entre sus dos vecinos.
+    glide(&mut out, &base, &shot, 0, 128, 256);
+    assert_eq!(out[40], ((shot[36] as u16 + shot[40] as u16) / 2) as u8);
+    // Un desplazamiento mayor que la zona no se sale de ella.
+    glide(&mut out, &base, &shot, 0, 99 * 256, 256);
+    assert_eq!(out, base);
 }
 #[test]
 fn melts_exactly() {
@@ -368,15 +568,6 @@ pub unsafe fn progress(hwnd: HWND, to: u8) {
 pub fn bar() -> f32 {
     S.with_borrow(|s| s.bar)
 }
-/// Al irse del inicio no queda ningún fondo en memoria.
-pub unsafe fn drop_fade() {
-    S.with_borrow_mut(|s| {
-        if let Some(old) = s.fade.take() {
-            old.0.free();
-        }
-        s.drop_shot();
-    })
-}
 pub fn busy() -> bool {
     S.with_borrow(|s| s.last.is_some())
 }
@@ -386,7 +577,9 @@ pub unsafe fn tick(hwnd: HWND) {
     let mut areas: Vec<RECT> = vec![];
     let mut labels = vec![];
     let pending = GetUpdateRect(hwnd, null_mut(), 0) != 0;
-    let (mut slid, mut faded) = (false, false);
+    let mut slid = false;
+    let (mut staged, mut field) = (false, None);
+    let mut ended: Vec<RECT> = vec![];
     S.with_borrow_mut(|s| {
         let dt = s.last.replace(Instant::now()).map_or(16., |t| t.elapsed().as_secs_f32() * 1000.).min(60.);
         let mut busy = false;
@@ -411,32 +604,44 @@ pub unsafe fn tick(hwnd: HWND) {
                 areas.push(rect(a - 15, 36, b - a + 31, 3));
             }
         }
-        s.dirty |= pending || !labels.is_empty();
+        // Antes del primer fotograma no hay nada que se haya quedado viejo.
+        s.dirty |= (pending || !labels.is_empty()) && s.known();
         s.ticking = true;
         if let Some(t) = s.panel {
             areas.push(rect(body, BAR, width - body, 9999));
-            if past(t, 190.) >= 1. {
+            if past(t, PANEL) >= 1. {
                 slid = true;
                 if s.dirty {
                     s.panel = None;
-                    s.drop_shot();
                 }
             } else {
                 busy = true
             }
         }
-        if let Some((image, t)) = s.fade {
-            areas.push(rect(0, 0, width, 9999));
-            if t.is_some_and(|t| past(t, 260.) >= 1.) {
-                faded = true;
-                if s.dirty {
-                    image.free();
-                    s.fade = None;
-                    s.drop_shot();
-                }
+        areas.extend(s.fades.iter().map(|f| f.area));
+        busy |= s.fades.iter().any(|f| !f.done());
+        if let Some(p) = &s.stage {
+            if s.dirty {
+                areas.push(p.area);
             } else {
-                busy = true
+                areas.extend(p.zones());
             }
+            field = Some(p.field());
+            staged = p.done();
+            busy |= !staged;
+        }
+        if staged && s.dirty {
+            if let Some(p) = s.stage.take() {
+                p.free();
+            }
+        }
+        if s.dirty {
+            // Se quita antes de dibujar: así la zona se rehace con lo que hay ahora.
+            let (gone, keep) = std::mem::take(&mut s.fades).into_iter().partition(Fade::done);
+            s.fades = keep;
+            gone.into_iter().for_each(|f: Fade| f.free());
+        } else {
+            ended = s.fades.iter().filter(|f| f.done()).map(|f| f.area).collect();
         }
         let to = progress as f32;
         if to > s.bar {
@@ -451,6 +656,11 @@ pub unsafe fn tick(hwnd: HWND) {
     });
     SCENE.with_borrow(|v| areas.extend(labels.iter().filter_map(|n| v.labels.get(*n)).map(|l| l.0)));
     for r in areas {
+        // El campo deja un hueco al moverse: se dibuja junto con la zona en la que está.
+        let inside = |f: &Field| (r.left..r.right).contains(&f.1) && (r.top..r.bottom).contains(&f.2);
+        if let Some(f) = field.take_if(|f| inside(f)) {
+            place(f);
+        }
         // Cada zona por separado: juntas obligarían a dibujar todo lo que hay entre ellas.
         InvalidateRect(hwnd, &r, 0);
         UpdateWindow(hwnd);
@@ -458,16 +668,22 @@ pub unsafe fn tick(hwnd: HWND) {
     // La última imagen ya está en pantalla y es la definitiva.
     S.with_borrow_mut(|s| {
         s.ticking = false;
-        if slid {
-            s.panel = None;
-        }
-        if faded {
-            if let Some((image, _)) = s.fade.take() {
-                image.free();
+        if staged {
+            if let Some(p) = s.stage.take() {
+                p.free();
             }
         }
-        if slid || faded {
-            s.drop_shot();
+        let (gone, keep) = std::mem::take(&mut s.fades)
+            .into_iter()
+            .partition(|f| ended.iter().any(|a| unsafe { EqualRect(a, &f.area) } != 0));
+        s.fades = keep;
+        gone.into_iter().for_each(|f: Fade| f.free());
+        if slid {
+            s.panel = None;
+            if let Some(c) = s.shot.take() {
+                c.free();
+            }
+            s.drop_base();
         }
     });
     if !busy() {

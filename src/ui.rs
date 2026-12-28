@@ -229,7 +229,7 @@ pub unsafe fn wallpaper(hwnd: HWND, path: Option<&std::path::Path>, scene: Optio
         if path.is_none() && scene.is_none() {
             s.clear();
             s.thumbs.clear();
-            anim::drop_fade();
+            anim::resized();
         }
     });
 }
@@ -244,7 +244,7 @@ unsafe fn arrived(hwnd: HWND, done: scene::Done) {
         }
         // Al cambiar solo de tamaño no hay nada que fundir.
         if s.drawn.get() != done.turn {
-            old = seen(hwnd, w, h);
+            old = seen(hwnd, rect(0, 0, w, h));
         }
         let bmp = bitmap(&done.pixels, w, h);
         DeleteObject(s.ready.replace((bmp, w, h)).0);
@@ -255,7 +255,7 @@ unsafe fn arrived(hwnd: HWND, done: scene::Done) {
         true
     });
     if used {
-        anim::fade(hwnd, old);
+        anim::fade(hwnd, vec![(rect(0, 0, w, h), old, 260.)]);
     }
     InvalidateRect(hwnd, null_mut(), 0);
 }
@@ -318,8 +318,12 @@ unsafe fn bitmap(p: &[u32], w: i32, h: i32) -> HBITMAP {
     ReleaseDC(null_mut(), screen);
     bmp
 }
-/// Lo que se ve ahora mismo en la ventana.
-unsafe fn seen(hwnd: HWND, w: i32, h: i32) -> Option<Canvas> {
+/// Lo que se ve ahora mismo en una zona de la ventana.
+pub unsafe fn seen(hwnd: HWND, r: RECT) -> Option<Canvas> {
+    let (w, h) = (r.right - r.left, r.bottom - r.top);
+    if w <= 0 || h <= 0 {
+        return None;
+    }
     if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
         return None;
     }
@@ -327,7 +331,8 @@ unsafe fn seen(hwnd: HWND, w: i32, h: i32) -> Option<Canvas> {
     let dc = GetDC(hwnd);
     let mem = CreateCompatibleDC(dc);
     let old = SelectObject(mem, c.bmp);
-    BitBlt(mem, 0, 0, w, h, dc, 0, 0, SRCCOPY);
+    BitBlt(mem, 0, 0, w, h, dc, r.left, r.top, SRCCOPY);
+    GdiFlush();
     SelectObject(mem, old);
     DeleteDC(mem);
     ReleaseDC(hwnd, dc);
@@ -683,38 +688,35 @@ impl Scene {
         let bar_only = clip.bottom <= BAR;
         let w = self.width;
         let h = self.height;
-        let pictured = self.pictured() && h > BAR;
+        let ground = anim::drawing();
+        let flat = if let anim::Ground::Flat(c) = ground { Some(c) } else { None };
+        let pictured = self.pictured() && h > BAR && flat.is_none();
         // El fondo listo ya trae la barra: rellenar antes sería dibujar dos veces.
-        if !pictured || self.ready.get().0.is_null() {
+        if let Some(c) = flat {
+            fill(dc, *clip, c);
+        } else if !pictured || self.ready.get().0.is_null() {
             fill(dc, rect(0, 0, w, h), self.bg);
             fill(dc, rect(0, 0, w, BAR), design::BARS[self.theme]);
             fill(dc, rect(0, 44, w, 52), design::NAV[self.theme]);
         }
-        if self.home && !bar_only && !pictured {
+        if self.home && !bar_only && !pictured && flat.is_none() {
             design::curves(dc, self.body, h)
         }
         if pictured {
             self.backdrop(dc, w, h);
         }
-        let frost = if pictured { self.frost.borrow().as_ref().map(|f| f.1.clone()) } else { None };
+        let frost = if self.pictured() && h > BAR { self.frost.borrow().as_ref().map(|f| f.1.clone()) } else { None };
         let whole = rect(0, 0, w, h);
         if self.progress > 0 && !self.home {
             let done = self.width as f32 * anim::bar() / 100.;
             fill(dc, rect(0, BAR - 3, done as i32, 3), self.color);
         }
-        let slide = anim::slide();
         SetBkMode(dc, TRANSPARENT as _);
         let mut fonts = std::collections::HashMap::new();
         let icon_font = glyphs(17);
         let plain = Look::default();
-        for (i, (place, label, size, fg, base, action)) in self.labels.iter().enumerate() {
-            let mut r = *place;
-            // El contenido del panel entra desde la derecha sobre un fondo quieto.
-            if r.left > self.body + anim::still() && r.top >= BAR {
-                r.left += slide;
-                r.right += slide;
-            }
-            let r = &r;
+        let labels: &[Label] = if ground == anim::Ground::Bare { &[] } else { &self.labels };
+        for (i, (r, label, size, fg, base, action)) in labels.iter().enumerate() {
             if r.left >= clip.right
                 || r.right <= clip.left
                 || r.top >= clip.bottom

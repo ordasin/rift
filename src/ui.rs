@@ -12,7 +12,8 @@ struct Line {
 thread_local! {static MENU:RefCell<Vec<Line>>=RefCell::default();}
 use windows_sys::Win32::Graphics::GdiPlus::*;
 thread_local! {
- static HOT: Cell<Option<usize>>=const{Cell::new(None)};
+ pub static JOBS: RefCell<Vec<std::thread::JoinHandle<()>>> = const { RefCell::new(vec![]) };
+ pub static HOT: Cell<Option<usize>>=const{Cell::new(None)};
  /// El usuario está moviendo un borde de la ventana.
  static SIZING: Cell<bool>=const{Cell::new(false)};
  static DOWN: Cell<Option<usize>>=const{Cell::new(None)};
@@ -38,6 +39,7 @@ fn tip(a: &Action) -> Option<&'static str> {
         AllTabs => "Todas las pestañas",
         Close(_) => "Cerrar pestaña · Ctrl + W",
         Settings => "Ajustes · Ctrl + ,",
+        Section(n) => settings::SECTIONS[*n].0,
         Downloads => "Descargas · Ctrl + J",
         Library(true) => "Favoritos · Ctrl + B",
         Library(false) => "Historial · Ctrl + H",
@@ -96,6 +98,7 @@ unsafe fn hover(hwnd: HWND, next: Option<usize>) {
             }
         }
         pop::hide(pop::TIP);
+        anim::hover(hwnd, next);
         let tip = next
             .and_then(|i| s.labels.get(i))
             .and_then(|l| tip(&l.5))
@@ -104,6 +107,7 @@ unsafe fn hover(hwnd: HWND, next: Option<usize>) {
     });
 }
 pub const BAR: i32 = 96;
+const ARRIVED: u32 = WM_APP + 79;
 /// Aspecto añadido a una etiqueta. Lo que no se indica se dibuja como siempre.
 #[derive(Default)]
 pub struct Look {
@@ -114,14 +118,18 @@ pub struct Look {
     pub site: Option<usize>,
     pub letter: Option<String>,
     pub left: bool,
+    /// Segunda línea con una explicación.
+    pub detail: Option<String>,
+    /// Cabecera de una sección de ajustes.
+    pub banner: bool,
     pub icon: &'static str,
     pub pic: Option<Rc<design::Picture>>,
     /// Fila de una tarjeta: si es la primera y si es la última.
     pub joined: Option<(bool, bool)>,
     /// Muestra de color y si es la elegida.
     pub dot: Option<(u32, bool)>,
-    /// Tema que representa y si está en uso.
-    pub theme: Option<(usize, bool)>,
+    /// Miniatura de un tema o de un fondo, si está en uso y su color.
+    pub thumb: Option<(Option<Rc<design::Picture>>, bool, u32)>,
 }
 #[derive(Default)]
 pub struct Scene {
@@ -144,7 +152,19 @@ pub struct Scene {
     pub height: i32,
     pub color: u32,
     pub home: bool,
-    pub image: *mut GpImage,
+    pub photo: Option<PathBuf>,
+    /// Fondo generado: cuál y con qué color.
+    pub scene: Option<(usize, u32)>,
+    /// Versión desenfocada del fondo listo.
+    frost: RefCell<Option<(scene::Frost, Rc<design::Picture>)>>,
+    /// Cristal del panel abierto y su zona.
+    pane: Cell<(HBITMAP, i32, i32, i32)>,
+    owner: HWND,
+    /// Número del fondo elegido, el que está dibujado y lo último que se encargó.
+    turn: usize,
+    drawn: Cell<usize>,
+    asked: Cell<(usize, i32, i32)>,
+    thumbs: std::collections::HashMap<(usize, u32), Rc<design::Picture>>,
     /// Fondo ya escalado y su tamaño. Solo existe mientras se ve el inicio.
     ready: Cell<(HBITMAP, i32, i32)>,
     pub labels: Vec<(RECT, String, i32, u32, u32, Action)>,
@@ -189,17 +209,59 @@ pub unsafe fn fill(dc: HDC, r: RECT, color: u32) {
     FillRect(dc, &r, brush);
     DeleteObject(brush);
 }
-pub unsafe fn wallpaper(path: Option<&std::path::Path>) {
+/// Cambia el fondo del inicio. El anterior sigue a la vista hasta que el nuevo está listo.
+/// Sin foto ni escena se libera toda su memoria.
+pub unsafe fn wallpaper(hwnd: HWND, path: Option<&std::path::Path>, scene: Option<(usize, u32)>) {
     SCENE.with_borrow_mut(|s| {
-        if !s.image.is_null() {
-            GdipDisposeImage(s.image);
-            s.image = null_mut()
-        }
-        DeleteObject(s.ready.take().0);
-        if let Some(p) = path {
-            GdipLoadImageFromFile(wide(&p.to_string_lossy()).as_ptr(), &mut s.image);
+        s.owner = hwnd;
+        s.turn += 1;
+        s.photo = path.map(Into::into);
+        s.scene = scene;
+        if path.is_none() && scene.is_none() {
+            s.clear();
+            s.thumbs.clear();
+            anim::drop_fade();
         }
     });
+}
+/// El hilo de trabajo ha terminado un fondo.
+unsafe fn arrived(hwnd: HWND, done: scene::Done) {
+    let (w, h) = done.size;
+    let mut old = null_mut();
+    let used = SCENE.with_borrow(|s| {
+        if s.turn != done.turn || (s.width, s.height) != (w, h) || !s.pictured() {
+            s.asked.set((0, 0, 0));
+            return false;
+        }
+        // Al cambiar solo de tamaño no hay nada que fundir.
+        if s.drawn.get() != done.turn {
+            old = s.capture(rect(0, 0, w, h));
+        }
+        let bmp = bitmap(&done.pixels, w, h);
+        DeleteObject(s.ready.replace((bmp, w, h)).0);
+        s.drop_pane();
+        let (fw, fh) = done.frost.size;
+        s.frost.replace(design::Picture::pixels(&done.frost.pixels, fw, fh).map(|p| (done.frost, p)));
+        s.drawn.set(done.turn);
+        true
+    });
+    if used {
+        anim::fade(hwnd, old, w, h);
+    }
+    InvalidateRect(hwnd, null_mut(), 0);
+}
+unsafe fn bitmap(p: &[u32], w: i32, h: i32) -> HBITMAP {
+    let mut info: BITMAPINFO = std::mem::zeroed();
+    info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+    info.bmiHeader.biWidth = w;
+    info.bmiHeader.biHeight = -h;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    let screen = GetDC(null_mut());
+    let bmp = CreateCompatibleBitmap(screen, w, h);
+    SetDIBits(screen, bmp, 0, h as u32, p.as_ptr().cast(), &info, DIB_RGB_COLORS);
+    ReleaseDC(null_mut(), screen);
+    bmp
 }
 unsafe fn navigation_icon(dc: HDC, r: &RECT, icon: &str, fg: u32, bg: u32) {
     let mut g = null_mut();
@@ -211,7 +273,7 @@ unsafe fn navigation_icon(dc: HDC, r: &RECT, icon: &str, fg: u32, bg: u32) {
     let y = (r.top + r.bottom) as f32 / 2.;
     if bg != 0 {
         let mut brush = null_mut();
-        if GdipCreateSolidFill(0xff000000 | bg, &mut brush) == 0 {
+        if GdipCreateSolidFill(bg, &mut brush) == 0 {
             GdipFillEllipse(g, brush.cast(), x - 16., y - 16., 32., 32.);
             GdipDeleteBrush(brush.cast());
         }
@@ -250,7 +312,7 @@ unsafe fn navigation_icon(dc: HDC, r: &RECT, icon: &str, fg: u32, bg: u32) {
     GdipDeleteGraphics(g);
 }
 /// Zona centrada de una imagen que llena un hueco sin deformarse.
-fn cover(iw: i32, ih: i32, w: i32, h: i32) -> (i32, i32) {
+pub fn cover(iw: i32, ih: i32, w: i32, h: i32) -> (i32, i32) {
     let scale = (w as f64 / iw as f64).max(h as f64 / ih as f64);
     (
         ((w as f64 / scale) as i32).clamp(1, iw),
@@ -277,25 +339,98 @@ impl Scene {
         design::round(dc, r, 12., base, None);
         let half = (r.right - r.left) / 2;
         for (n, (name, value, level, alert)) in g.iter().enumerate() {
-            let mut a = rect(r.left + n as i32 * half + 11, r.top + 4, half - 22, 20);
+            let left = r.left + n as i32 * half;
             let color = [self.color, 0xffb52e, 0xff4a4a][*alert as usize];
+            let (cx, cy) = (left as f32 + 21., (r.top + r.bottom) as f32 / 2. + 1.);
+            design::gauge(dc, cx, cy, *level as f32, color, base, n == 1);
             let flags = DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX;
-            let small = *fonts.entry(11).or_insert_with(|| font(11));
-            let old = SelectObject(dc, small);
-            SetTextColor(dc, rgb(0xa8a8b4));
-            DrawTextW(dc, wide(name).as_ptr(), -1, &mut a, flags);
+            let mut a = rect(left + 41, r.top + 3, half - 42, 18);
             let bold = *fonts.entry(-13).or_insert_with(|| font(-13));
-            SelectObject(dc, bold);
+            let old = SelectObject(dc, bold);
             SetTextColor(dc, rgb(if *alert > 0 { color } else { 0xf5f5fa }));
-            DrawTextW(dc, wide(value).as_ptr(), -1, &mut a, flags | DT_RIGHT);
+            DrawTextW(dc, wide(value).as_ptr(), -1, &mut a, flags);
+            let mut a = rect(left + 41, r.top + 18, half - 42, 14);
+            let small = *fonts.entry(10).or_insert_with(|| font(10));
+            SelectObject(dc, small);
+            SetTextColor(dc, rgb(design::mix(0xa8a8b4, color, 30)));
+            DrawTextW(dc, wide(name).as_ptr(), -1, &mut a, flags);
             SelectObject(dc, old);
-            let width = a.right - a.left;
-            let bar = rect(a.left, r.bottom - 9, width, 3);
-            design::round(dc, bar, 1.5, design::mix(base, 0xffffff, 16), None);
-            let full = ((width as f64 * level) as i32).clamp(3, width);
-            design::round(dc, rect(bar.left, bar.top, full, 3), 1.5, color, None);
         }
         fill(dc, rect(r.left + half, r.top + 10, 1, 16), design::mix(base, 0xffffff, 12));
+    }
+    /// Ajuste con icono en una placa de color, explicación y control a la derecha.
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn setting(
+        &self,
+        dc: HDC,
+        r: &RECT,
+        i: usize,
+        look: &Look,
+        text: &str,
+        (bg, heat): (u32, f32),
+        fonts: &mut std::collections::HashMap<i32, HFONT>,
+    ) {
+        let (_, name, size, fg, _, action) = &self.labels[i];
+        let accent = if matches!(action, Action::Clear) { 0xff6b6b } else { self.color };
+        let side = if look.banner { 40 } else { 32 };
+        let mid = (r.top + r.bottom) / 2;
+        let mut b = rect(r.left + 12, mid - side / 2, side, side);
+        let plate = |n| 0xff000000 | design::mix(bg, accent, n);
+        let glow = (heat * 22.) as u32;
+        design::shape(dc, b, if look.banner { 13. } else { 10. }, plate(44 + glow), Some(plate(20 + glow)), None);
+        let icons = glyphs(if look.banner { 20 } else { 15 });
+        let old = SelectObject(dc, icons);
+        let flags = DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS;
+        SetTextColor(dc, rgb(design::mix(accent, 0xffffff, 62)));
+        DrawTextW(dc, wide(look.icon).as_ptr(), -1, &mut b, flags | DT_CENTER);
+        let mut end = r.right - 14;
+        match self.rows.get(&i) {
+            Some(Some(settings::Side::Switch(on))) => {
+                design::switch(dc, r.right - 50, mid - 9, *on, self.color);
+                end = r.right - 58;
+            }
+            Some(Some(settings::Side::Value(v))) if v == "›" => {
+                let small = glyphs(11);
+                SelectObject(dc, small);
+                SetTextColor(dc, rgb(design::mix(0x8c8c98, self.color, (heat * 100.) as u32)));
+                let mut b = rect(r.right - 30 + (heat * 3.) as i32, r.top, 18, r.bottom - r.top);
+                DrawTextW(dc, wide("\u{e76c}").as_ptr(), -1, &mut b, flags | DT_CENTER);
+                SelectObject(dc, old);
+                DeleteObject(small);
+                end = r.right - 34;
+            }
+            Some(Some(settings::Side::Value(v))) => {
+                // El valor va en una pastilla: se ve que es lo que cambia al pulsar.
+                let v = wide(&tr(v));
+                let f = *fonts.entry(13).or_insert_with(|| font(13));
+                SelectObject(dc, f);
+                let mut size = SIZE { cx: 0, cy: 0 };
+                GetTextExtentPoint32W(dc, v.as_ptr(), v.len() as i32 - 1, &mut size);
+                let w = (size.cx + 20).min((r.right - r.left) / 2);
+                let mut b = rect(r.right - w - 12, mid - 13, w, 26);
+                let live = !matches!(action, Action::NoneOp);
+                design::round(dc, b, 13., design::mix(bg, if live { self.color } else { 0xffffff }, if live { 20 + glow } else { 7 }), None);
+                SetTextColor(dc, rgb(if live { design::mix(self.color, 0xffffff, 60) } else { 0xd0d0da }));
+                b.left += 6;
+                b.right -= 6;
+                DrawTextW(dc, v.as_ptr(), -1, &mut b, flags | DT_CENTER);
+                end = r.right - w - 18;
+            }
+            _ => {}
+        }
+        let left = r.left + 12 + side + 12;
+        let f = *fonts.entry(*size).or_insert_with(|| font(*size));
+        SelectObject(dc, f);
+        SetTextColor(dc, rgb(*fg));
+        let mut b = rect(left, mid - 20, end - left, 21);
+        DrawTextW(dc, wide(name).as_ptr(), -1, &mut b, flags);
+        let f = *fonts.entry(12).or_insert_with(|| font(12));
+        SelectObject(dc, f);
+        SetTextColor(dc, rgb(if look.banner { design::mix(self.color, 0xffffff, 68) } else { 0xa2a2ae }));
+        let mut b = rect(left, mid + 1, end - left, 17);
+        DrawTextW(dc, wide(text).as_ptr(), -1, &mut b, flags);
+        SelectObject(dc, old);
+        DeleteObject(icons);
     }
     pub fn add(
         &mut self,
@@ -316,67 +451,127 @@ impl Scene {
     pub fn look(&mut self, f: impl FnOnce(&mut Look)) {
         f(self.looks.entry(self.labels.len() - 1).or_default())
     }
-    /// Escalar la imagen es lo más caro del inicio: se hace una vez por tamaño.
-    unsafe fn backdrop(&self, dc: HDC, w: i32, h: i32) {
-        let (mut bmp, mut bw, mut bh) = self.ready.get();
-        let sizing = SIZING.with(Cell::get) && !bmp.is_null();
-        let mem = CreateCompatibleDC(dc);
-        // Al abrir un panel basta con recortar el fondo que ya está listo.
-        let crop = bh == h && w < bw && !bmp.is_null();
-        if (bw, bh) != (w, h) && !sizing && !crop {
-            DeleteObject(bmp);
-            let screen = GetDC(null_mut());
-            bmp = CreateCompatibleBitmap(screen, w, h);
-            ReleaseDC(null_mut(), screen);
-            (bw, bh) = (w, h);
-            self.ready.set((bmp, w, h));
-            let old = SelectObject(mem, bmp);
-            let (mut a, mut b, mut g) = (0, 0, null_mut());
-            GdipGetImageWidth(self.image, &mut a);
-            GdipGetImageHeight(self.image, &mut b);
-            if a > 0 && b > 0 && GdipCreateFromHDC(mem, &mut g) == 0 {
-                let (x, y) = cover(a as i32, b as i32, w, h);
-                GdipDrawImageRectRectI(
-                    g,
-                    self.image,
-                    0,
-                    0,
-                    w,
-                    h,
-                    (a as i32 - x) / 2,
-                    (b as i32 - y) / 2,
-                    x,
-                    y,
-                    UnitPixel,
-                    null_mut(),
-                    0,
-                    null_mut(),
-                );
-                design::shade(g, w, h);
-                GdipDeleteGraphics(g);
-            }
-            SelectObject(mem, old);
+    pub fn pictured(&self) -> bool {
+        self.home && (self.photo.is_some() || self.scene.is_some())
+    }
+    unsafe fn drop_pane(&self) {
+        DeleteObject(self.pane.take().0);
+    }
+    unsafe fn clear(&self) {
+        DeleteObject(self.ready.take().0);
+        self.drop_pane();
+        self.frost.take();
+        self.drawn.set(0);
+        self.asked.set((0, 0, 0));
+    }
+    /// Imagen de una zona de la ventana, sin lo que se mueve en ese momento.
+    pub unsafe fn capture(&self, r: RECT) -> HBITMAP {
+        let screen = GetDC(null_mut());
+        let bmp = CreateCompatibleBitmap(screen, r.right - r.left, r.bottom - r.top);
+        let dc = CreateCompatibleDC(screen);
+        ReleaseDC(null_mut(), screen);
+        let old = SelectObject(dc, bmp);
+        SetViewportOrgEx(dc, -r.left, -r.top, null_mut());
+        anim::hold(true);
+        self.paint(dc, &r);
+        anim::hold(false);
+        SelectObject(dc, old);
+        DeleteDC(dc);
+        bmp
+    }
+    /// La marca viaja de una pestaña a otra.
+    pub unsafe fn draw_mark(&self, dc: HDC) {
+        if let Some(x) = anim::mark() {
+            let small = self.labels.iter().any(|l| matches!(l.5, Select(n) if l.0.top == 4 && l.0.right - l.0.left < 50 && self.tabs.get(&n).is_some_and(|t| t.2)));
+            let w = if small { 14 } else { 26 };
+            design::round(dc, rect(x - w / 2, 36, w, 3), 1.5, self.color, None);
         }
-        let old = SelectObject(mem, bmp);
-        if bh == h && w <= bw {
-            BitBlt(dc, 0, BAR, w, h, mem, (bw - w) / 2, 0, SRCCOPY);
+    }
+    /// Fondo del panel abierto: cristal en el inicio y color liso sobre una página.
+    pub unsafe fn draw_pane(&self, dc: HDC, r: RECT) {
+        let (x, w, h) = (self.body, self.width - self.body, self.height - BAR);
+        let frost = self.frost.borrow();
+        let Some((frost, _)) = frost.as_ref().filter(|_| self.pictured() && w > 0 && h > 0) else {
+            fill(dc, r, design::BARS[self.theme].max(1));
+            return;
+        };
+        if (self.pane.get().1, self.pane.get().2, self.pane.get().3) != (x, w, h) {
+            let p = frost.glass((self.width, self.height), rect(x, BAR, w, h), design::BARS[self.theme], 184);
+            self.drop_pane();
+            self.pane.set((bitmap(&p, w, h), x, w, h));
+        }
+        let mem = CreateCompatibleDC(dc);
+        let old = SelectObject(mem, self.pane.get().0);
+        BitBlt(dc, r.left, r.top, r.right - r.left, r.bottom - r.top, mem, r.left - x, r.top - BAR, SRCCOPY);
+        SelectObject(mem, old);
+        DeleteDC(mem);
+        fill(dc, rect(x, BAR, 1, h), design::mix(design::NAV[self.theme], 0xffffff, 12));
+    }
+    /// Miniatura de un tema (0-3) o de un fondo generado.
+    pub unsafe fn thumb(&mut self, kind: usize, accent: u32) -> Option<Rc<design::Picture>> {
+        let key = (kind, if kind < scene::FIRST { 0 } else { accent });
+        if let Some(p) = self.thumbs.get(&key) {
+            return Some(p.clone());
+        }
+        let photos: [&[u8]; 3] = [
+            include_bytes!("../assets/mini0.jpg"),
+            include_bytes!("../assets/mini1.jpg"),
+            include_bytes!("../assets/mini2.jpg"),
+        ];
+        let p = if let Some(bytes) = photos.get(kind) {
+            design::Picture::stream(windows::Win32::UI::Shell::SHCreateMemStream(Some(bytes))?)?
+        } else if kind < scene::FIRST {
+            design::Picture::pixels(&[0x0b0b0d; 4], 2, 2)?
         } else {
-            // Vista rápida mientras se arrastra el borde. Al soltarlo se rehace con calidad.
-            let (x, y) = cover(bw, bh, w, h);
+            design::Picture::pixels(&scene::render(kind - scene::FIRST, 132, 88, accent), 132, 88)?
+        };
+        // Al probar colores no se acumulan miniaturas.
+        if self.thumbs.len() > 40 {
+            self.thumbs.clear();
+        }
+        self.thumbs.insert(key, p.clone());
+        Some(p)
+    }
+    /// Copia el fondo listo. Si falta o ha cambiado, lo encarga y sigue con lo que haya.
+    unsafe fn backdrop(&self, dc: HDC, w: i32, h: i32) {
+        let (bmp, bw, bh) = self.ready.get();
+        let fits = self.drawn.get() == self.turn && (bw, bh) == (w, h);
+        let sizing = SIZING.with(Cell::get) && !bmp.is_null();
+        if !fits && !sizing && self.asked.get() != (self.turn, w, h) {
+            self.asked.set((self.turn, w, h));
+            let order = scene::Order {
+                turn: self.turn,
+                size: (w, h),
+                photo: self.photo.clone(),
+                view: self.scene,
+                bars: [design::BARS[self.theme], design::NAV[self.theme]],
+            };
+            let hwnd = self.owner as isize;
+            let job = std::thread::spawn(move || {
+                let done = Box::into_raw(Box::new(order.work()));
+                if PostMessageW(hwnd as HWND, ARRIVED, 0, done as isize) == 0 {
+                    drop(Box::from_raw(done));
+                }
+            });
+            JOBS.with_borrow_mut(|j| {
+                j.retain(|j| !j.is_finished());
+                j.push(job);
+            });
+        }
+        if bmp.is_null() {
+            return;
+        }
+        let mem = CreateCompatibleDC(dc);
+        let old = SelectObject(mem, bmp);
+        if (bw, bh) == (w, h) {
+            BitBlt(dc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
+        } else {
+            // Vista rápida hasta que llega la de este tamaño.
             SetStretchBltMode(dc, COLORONCOLOR);
-            StretchBlt(
-                dc,
-                0,
-                BAR,
-                w,
-                h,
-                mem,
-                (bw - x) / 2,
-                (bh - y) / 2,
-                x,
-                y,
-                SRCCOPY,
-            );
+            StretchBlt(dc, 0, 0, w, BAR, mem, 0, 0, bw, BAR, SRCCOPY);
+            let (x, y) = cover(bw, (bh - BAR).max(1), w, (h - BAR).max(1));
+            let (left, top) = ((bw - x) / 2, BAR + (bh - BAR - y) / 2);
+            StretchBlt(dc, 0, BAR, w, h - BAR, mem, left, top, x, y, SRCCOPY);
         }
         SelectObject(mem, old);
         DeleteDC(mem);
@@ -384,7 +579,6 @@ impl Scene {
     /// Dibuja solo lo que toca `clip`: pasar el ratón por un botón no repinta el fondo.
     unsafe fn paint(&self, dc: HDC, clip: &RECT) {
         let bar_only = clip.bottom <= BAR;
-        let side_only = clip.left >= self.body;
         let w = self.width;
         let h = self.height;
         fill(dc, rect(0, 0, w, h), self.bg);
@@ -392,24 +586,34 @@ impl Scene {
         fill(
             dc,
             rect(0, 44, w, 52),
-            [0x19191c, 0x211933, 0x122839, 0x070707][self.theme],
+            design::NAV[self.theme],
         );
-        let w = self.body;
-        if self.home && !bar_only && self.theme == 3 && self.image.is_null() {
-            design::curves(dc, w, h)
+        let pictured = self.pictured() && h > BAR;
+        if self.home && !bar_only && !pictured {
+            design::curves(dc, self.body, h)
         }
-        if !side_only && !bar_only && self.home && !self.image.is_null() && h > BAR {
-            self.backdrop(dc, w, h - BAR);
+        if pictured {
+            self.backdrop(dc, w, h);
         }
+        let frost = if pictured { self.frost.borrow().as_ref().map(|f| f.1.clone()) } else { None };
+        let whole = rect(0, 0, w, h);
         if self.progress > 0 && !self.home {
-            let done = self.width * self.progress as i32 / 100;
-            fill(dc, rect(0, BAR - 3, done, 3), self.color);
+            let done = self.width as f32 * anim::bar() / 100.;
+            fill(dc, rect(0, BAR - 3, done as i32, 3), self.color);
         }
+        let slide = anim::slide();
         SetBkMode(dc, TRANSPARENT as _);
         let mut fonts = std::collections::HashMap::new();
         let icon_font = glyphs(17);
         let plain = Look::default();
-        for (i, (r, label, size, fg, base, action)) in self.labels.iter().enumerate() {
+        for (i, (place, label, size, fg, base, action)) in self.labels.iter().enumerate() {
+            let mut r = *place;
+            // El contenido del panel entra desde la derecha sobre un fondo quieto.
+            if r.left > self.body + anim::still() && r.top >= BAR {
+                r.left += slide;
+                r.right += slide;
+            }
+            let r = &r;
             if r.left >= clip.right
                 || r.right <= clip.left
                 || r.top >= clip.bottom
@@ -418,22 +622,21 @@ impl Scene {
                 continue;
             }
             let look = self.looks.get(&i).unwrap_or(&plain);
-            let over = HOT.with(Cell::get) == Some(i)
-                && !matches!(action, Focus | Search)
-                && !matches!(action, NoneOp);
-            let bg = &if over {
-                if DOWN.with(Cell::get) == Some(i) {
-                    0x585860
-                } else if matches!(action, Close(_) | Quit) {
-                    0xc02a36
-                } else {
-                    0x404048
-                }
+            let idle = matches!(action, NoneOp | Focus | Search | Chart(_));
+            let heat = if idle { 0. } else { anim::heat(i) };
+            let over = heat > 0.5;
+            let hot = if DOWN.with(Cell::get) == Some(i) {
+                0x585860
+            } else if matches!(action, Close(_) | Quit) {
+                0xc02a36
             } else {
-                *base
+                design::mix(0x46464f, self.color, 10)
             };
+            // Sin color propio, el resalte aparece sobre lo que haya detrás.
+            let veil = ((heat * 235.) as u32) << 24 | hot;
+            let bg = &if *base == 0 { 0 } else { design::mix(*base, hot, (heat * 100.) as u32) };
             if r.top == 52 && matches!(label.as_str(), "←" | "→" | "↻" | "⌂") {
-                navigation_icon(dc, r, label, if over { 0xffffff } else { *fg }, *bg);
+                navigation_icon(dc, r, label, if over { 0xffffff } else { *fg }, if heat > 0. { veil } else { 0 });
                 continue;
             }
             if matches!(action, Home) && r.top == 10 {
@@ -456,44 +659,69 @@ impl Scene {
                 design::round(dc, rect(x - 9, y - 9, 18, 18), 9., c, None);
                 continue;
             }
-            if let Some((n, on)) = look.theme {
-                let accent = design::ACCENTS[n];
-                let top = design::mix(design::BARS[n], accent, if over { 48 } else { 34 });
-                let low = design::mix(design::BARS[n], accent, 5);
-                let solid = |c| 0xff000000 | c;
-                let edge = on.then_some(self.color);
-                design::shape(dc, *r, 14., solid(top), Some(solid(low)), edge);
-                design::round(dc, rect(r.left + 12, r.bottom - 14, 22, 4), 2., accent, None);
-                if on {
-                    let old = SelectObject(dc, icon_font);
-                    SetTextColor(dc, rgb(0xffffff));
-                    let mut b = rect(r.right - 32, r.top + 6, 24, 24);
-                    DrawTextW(dc, wide("\u{e73e}").as_ptr(), -1, &mut b, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-                    SelectObject(dc, old);
+            if let Some((pic, on, color)) = &look.thumb {
+                let card = rect(r.left, r.top, r.right - r.left, r.bottom - r.top - 20);
+                if let Some(pic) = pic {
+                    let edge = if *on { 0xff000000 | self.color } else { 0x26ffffff + (((heat * 110.) as u32) << 24) };
+                    design::paper(dc, card, 10., pic, card, 0, edge);
+                    if *on {
+                        let ring = rect(card.left + 1, card.top + 1, card.right - card.left - 2, card.bottom - card.top - 2);
+                        design::paper(dc, ring, 9., pic, card, 0, 0xff000000 | self.color);
+                    }
                 }
+                if matches!(action, Set("theme", _)) {
+                    design::round(dc, rect(card.left + 7, card.bottom - 9, 16, 3), 1.5, *color, None);
+                }
+                let f = *fonts.entry(*size).or_insert_with(|| font(*size));
+                let old = SelectObject(dc, f);
+                SetTextColor(dc, rgb(if *on || over { 0xffffff } else { 0xb8b8c4 }));
+                let mut b = rect(r.left - 2, card.bottom + 1, r.right - r.left + 4, 18);
+                let flags = DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS;
+                DrawTextW(dc, wide(label).as_ptr(), -1, &mut b, flags);
+                SelectObject(dc, old);
+                continue;
             }
             if let (Panel(1), Some(g), true) = (action, &self.gauges, r.top == 4 && r.right - r.left > 100) {
                 self.meter(dc, *r, g, over, &mut fonts);
                 continue;
             }
             let shortcut = look.tile;
-            if look.theme.is_some() {
-            } else if let Some((begins, ends)) = look.joined {
+            if let Some((begins, ends)) = look.joined {
                 // Solo se redondean las esquinas exteriores de la tarjeta.
                 let saved = SaveDC(dc);
                 IntersectClipRect(dc, r.left, r.top, r.right, r.bottom);
                 let mut whole = *r;
                 whole.top -= if begins { 0 } else { 20 };
                 whole.bottom += if ends { 0 } else { 20 };
-                design::round(dc, whole, 14., *bg, None);
+                let solid = if frost.is_some() { 0xb4000000 } else { 0xff000000 };
+                design::shape(dc, whole, 14., solid | *bg, None, None);
                 RestoreDC(dc, saved);
                 if !ends {
                     let line = design::mix(*bg, 0xffffff, 7);
-                    fill(dc, rect(r.left + 38, r.bottom - 1, r.right - r.left - 50, 1), line);
+                    let inset = if look.detail.is_some() { 56 } else { 38 };
+                    fill(dc, rect(r.left + inset, r.bottom - 1, r.right - r.left - inset - 12, 1), line);
                 }
-            } else if look.glass && !self.image.is_null() {
-                let tint = if over { 0xd23a3a44 } else { 0xb0131318 };
-                design::shape(dc, *r, if shortcut { 20. } else { 19. }, tint, None, None);
+            } else if look.banner {
+                let solid = |c| 0xff000000 | c;
+                let low = design::mix(design::TILE[self.theme], self.color, 6);
+                design::shape(dc, *r, 16., solid(*bg), Some(solid(low)), None);
+            } else if look.glass && r.bottom - r.top > 300 {
+                self.draw_pane(dc, *r);
+            } else if let (true, Some(f)) = (look.glass, &frost) {
+                // Cristal esmerilado: el fondo desenfocado, un tinte y un filo de luz.
+                {
+                    let warm = design::mix(0x121217, self.color, (heat * 22.) as u32);
+                    let light = design::mix(0xffffff, self.color, (heat * 100.) as u32);
+                    let edge = 0x22000000 + (((heat * 120.) as u32) << 24) | light;
+                    design::paper(dc, *r, if shortcut { 20. } else { 19. }, f, whole, 0x8c000000 | warm, edge);
+                }
+            } else if let (Select(_), true, true) = (action, selected, r.right - r.left > 50) {
+                // La pestaña abierta recoge un poco del acento por abajo.
+                let solid = |c| 0xff000000 | c;
+                let (top, low) = (design::mix(*bg, 0xffffff, 4), design::mix(*bg, self.color, 13));
+                design::shape(dc, *r, 12., solid(top), Some(solid(low)), None);
+            } else if *base == 0 && heat > 0. {
+                design::shape(dc, *r, 12., veil, None, None);
             } else if *bg != 0 {
                 let field = matches!(action, Focus | Search);
                 let edge = field;
@@ -517,16 +745,15 @@ impl Scene {
                     );
                 }
             }
-            if selected {
-                // Marca del acento bajo la pestaña abierta, en lugar de un contorno.
-                let w = if r.right - r.left < 50 { 14 } else { 26 };
-                let x = (r.left + r.right - w) / 2;
-                design::round(dc, rect(x, r.bottom - 4, w, 3), 1.5, self.color, None);
-            } else if let Select(n) = action {
+            if let (false, Select(n)) = (selected, action) {
                 let quiet = self.tabs.get(&(n + 1)).is_some_and(|t| !t.2);
                 if r.top == 4 && r.right - r.left > 50 && quiet && !over {
                     fill(dc, rect(r.right - 1, 15, 1, 14), 0x3a3a42);
                 }
+            }
+            if let Some(text) = &look.detail {
+                self.setting(dc, r, i, look, text, (*bg, heat), &mut fonts);
+                continue;
             }
             if let (Downloads, Some(n), true) = (action, self.down, r.top < BAR) {
                 let (x, y) = (r.left + 6, r.bottom - 5);
@@ -558,7 +785,7 @@ impl Scene {
                 area.right = area.left + 42;
             }
             if shortcut {
-                let size = if over { 36 } else { 32 };
+                let size = 32 + (heat * 4.).round() as i32;
                 let x = (r.left + r.right - size) / 2;
                 let y = r.top + (r.bottom - r.top - 55) / 2 + (32 - size) / 2;
                 if let Some(pic) = &look.pic {
@@ -609,11 +836,6 @@ impl Scene {
                 align = DT_LEFT;
                 area.left += 5;
             }
-            if look.theme.is_some() {
-                align = DT_LEFT;
-                area.left += 9;
-                area.bottom -= 12;
-            }
             if let Some(pic) = look.pic.as_ref().filter(|_| !shortcut) {
                 pic.draw(dc, r.left + 11, (r.top + r.bottom) / 2 - 8, 16);
                 area.left += 26;
@@ -661,6 +883,10 @@ impl Scene {
             if matches!(action, Game) && r.top == 6 {
                 design::switch(dc, r.right - 42, r.top + 7, self.gaming, self.color);
                 area.right -= 39;
+                let (x, y) = (r.left as f32 + 14., (r.top + r.bottom) as f32 / 2.);
+                design::pad(dc, x, y, self.color, design::BARS[self.theme], self.gaming);
+                area.left = r.left + 29;
+                align = DT_LEFT;
             }
             DrawTextW(
                 dc,
@@ -670,6 +896,9 @@ impl Scene {
                 align | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
             );
             SelectObject(dc, old);
+        }
+        if clip.top < 44 && !anim::held() {
+            self.draw_mark(dc);
         }
         DeleteObject(icon_font);
         for f in fonts.values() {
@@ -769,7 +998,9 @@ pub unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 let bmp = CreateCompatibleBitmap(dc, w, h);
                 let old = SelectObject(buf, bmp);
                 SetViewportOrgEx(buf, -r.left, -r.top, null_mut());
-                s.paint(buf, r);
+                if !anim::replay(buf, r, s) {
+                    s.paint(buf, r);
+                }
                 SetViewportOrgEx(buf, 0, 0, null_mut());
                 BitBlt(dc, r.left, r.top, w, h, buf, 0, 0, SRCCOPY);
                 SelectObject(buf, old);
@@ -825,6 +1056,17 @@ pub unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             }
             0
         }
+        // Botón central: cierra la pestaña o abre el acceso en otra.
+        WM_MBUTTONUP => {
+            if let Some(i) = hit(lp as i16 as i32, (lp >> 16) as i16 as i32) {
+                SCENE.with_borrow(|s| match &s.labels[i].5 {
+                    Select(n) | Close(n) if s.labels[i].0.top < 44 => queue(Close(*n)),
+                    Go(u) => queue(Open(address(u))),
+                    _ => {}
+                });
+            }
+            0
+        }
         WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP => {
             let index = hit(lp as i16 as i32, (lp >> 16) as i16 as i32);
             hover(hwnd, index);
@@ -868,6 +1110,14 @@ TrackMouseEvent(&mut track);
         WM_COPYDATA => system::receive(lp) as isize,
         WM_CLOSE => {
             queue(Action::Quit);
+            0
+        }
+        ARRIVED => {
+            arrived(hwnd, *Box::from_raw(lp as *mut scene::Done));
+            0
+        }
+        anim::FRAME => {
+            anim::tick(hwnd);
             0
         }
         WM_TIMER if wp == 77 => {

@@ -1,4 +1,5 @@
 #![windows_subsystem = "windows"]
+mod anim;
 mod ask;
 mod block;
 mod design;
@@ -6,6 +7,7 @@ mod down;
 mod engine;
 mod import;
 mod lang;
+mod scene;
 mod seek;
 mod system;
 mod update;
@@ -81,6 +83,7 @@ enum Action {
     Game,
     Protect,
     Settings,
+    Section(usize),
     Toggle(&'static str),
     Set(&'static str, usize),
     Favorite,
@@ -95,6 +98,14 @@ enum Action {
     Help,
     Verify,
     VideoFull(usize, bool),
+    /// F11: la página ocupa todo el monitor.
+    Wide,
+    /// Ventana que abre una página, todavía conectada con ella.
+    Popup(usize, String, Rc<engine::Popup>),
+    /// La propia página pide cerrarse.
+    Shut(usize),
+    /// El motor web se ha cerrado: las páginas se vuelven a cargar.
+    Crashed,
     Minimize,
     Maximize,
     Choose,
@@ -183,9 +194,28 @@ unsafe fn live_layout() -> bool {
     }
     !app.is_null()
 }
+const PREVIOUS: usize = usize::MAX - 1;
+const LAST: usize = usize::MAX - 2;
+/// Pestaña a la que lleva `Select`.
+fn target(n: usize, now: usize, count: usize) -> usize {
+    match n {
+        usize::MAX => (now + 1) % count,
+        PREVIOUS => (now + count - 1) % count,
+        n => n.min(count - 1),
+    }
+}
+#[test]
+fn tab_shortcuts() {
+    assert_eq!(target(usize::MAX, 2, 3), 0);
+    assert_eq!(target(PREVIOUS, 0, 3), 2);
+    assert_eq!(target(LAST, 0, 3), 2);
+    assert_eq!(target(7, 0, 3), 2);
+}
 unsafe fn shortcut(key: u32) -> Option<Action> {
-    if key == 116 {
-        return Some(Reload);
+    match key {
+        116 => return Some(Reload),
+        122 => return Some(Wide),
+        _ => {}
     }
     if GetKeyState(VK_CONTROL as _) < 0 && GetKeyState(VK_MENU as _) >= 0 {
         let shift = GetKeyState(VK_SHIFT as _) < 0;
@@ -200,7 +230,10 @@ unsafe fn shortcut(key: u32) -> Option<Action> {
             74 => Downloads,
             66 => Library(true),
             82 => Reload,
+            9 if shift => Select(PREVIOUS),
             9 => Select(usize::MAX),
+            49..=56 => Select(key as usize - 49),
+            57 => Select(LAST),
             188 => Settings,
             _ => return None,
         });
@@ -251,6 +284,7 @@ struct App {
     session: String,
     slow: bool,
     scroll: Cell<usize>,
+    section: Cell<usize>,
     /// Fijo hasta cerrar: WebView2 exige que todas las pestañas compartan opciones.
     args: String,
     /// Pestañas cerradas en esta sesión, solo en memoria.
@@ -258,6 +292,15 @@ struct App {
     /// Versión nueva ya comprobada, con su huella.
     ready: Option<(String, String)>,
     asked: Option<Instant>,
+    full: Option<Full>,
+    popup: Option<Rc<engine::Popup>>,
+}
+/// Página a pantalla completa y dónde estaba la ventana.
+struct Full {
+    id: usize,
+    place: WINDOWPLACEMENT,
+    /// La pidió la página, y no F11: termina cuando ella lo diga.
+    page: bool,
 }
 fn should_sleep(protected: bool, seconds: u64, minutes: u64, gaming: bool, pressure: bool) -> bool {
     !protected
@@ -357,18 +400,67 @@ impl App {
         }
     }
     unsafe fn background(&self) {
-        let path = match self.num("wall") {
-            0 => match self.num("theme") {
-                1 => Some(self.root.join("design05/phantom.png")),
-                2 => Some(self.root.join("design05/ice.png")),
-                3 => None,
-                _ => Some(self.root.join("montana.png")),
-            },
-            3 => self.config["picture"].as_str().map(PathBuf::from),
-            2 => Some(self.root.join("fondo.png")),
-            _ => None,
+        let theme = self.num("theme").min(design::LAST);
+        let color = self.accent();
+        let photo = |theme| match theme {
+            1 => Some(self.root.join("design05/phantom.png")),
+            2 => Some(self.root.join("design05/ice.png")),
+            3 => None,
+            _ => Some(self.root.join("montana.png")),
         };
-        wallpaper(path.as_deref());
+        let own = |path: Option<PathBuf>| path.filter(|p| p.exists());
+        let (path, view) = match self.num("wall") {
+            n if n >= scene::FIRST => (None, Some((n - scene::FIRST).min(scene::NAMES.len() - 1))),
+            // Antes dejaba el fondo en negro liso.
+            1 => (None, Some(0)),
+            3 => (own(self.config["picture"].as_str().map(PathBuf::from)), None),
+            2 => (own(Some(self.root.join("fondo.png"))), None),
+            _ => (None, None),
+        };
+        // Sin elección propia, o si su imagen ya no existe, manda el tema.
+        let (path, view) = match (path, view, design::VIEW[theme]) {
+            (None, None, Some(v)) => (None, Some(v)),
+            (None, None, None) => (photo(theme), None),
+            other => (other.0, other.1),
+        };
+        wallpaper(self.win.0, path.as_deref(), view.map(|v| (v, color)));
+    }
+    fn accent(&self) -> u32 {
+        let theme = self.num("theme").min(design::LAST);
+        self.config["accent"].as_u64().map_or(design::ACCENTS[theme], |c| c as u32 & 0xffffff)
+    }
+    unsafe fn enter_full(&mut self, page: bool) {
+        let t = &self.tabs[self.active];
+        if self.full.is_some() || t.view.is_none() {
+            return;
+        }
+        let hwnd = self.win.0;
+        let mut place = WINDOWPLACEMENT::default();
+        place.length = size_of::<WINDOWPLACEMENT>() as _;
+        GetWindowPlacement(hwnd, &mut place);
+        self.full = Some(Full { id: t.id, place, page });
+        let mut m = MONITORINFO::default();
+        m.cbSize = size_of::<MONITORINFO>() as _;
+        GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut m);
+        let style = GetWindowLongW(hwnd, GWL_STYLE);
+        SetWindowLongW(hwnd, GWL_STYLE, style & !(WS_MAXIMIZE as i32));
+        design::square(hwnd, true);
+        let r = m.rcMonitor;
+        let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED;
+        SetWindowPos(hwnd, null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, flags);
+    }
+    unsafe fn leave_full(&mut self) {
+        let Some(f) = self.full.take() else { return };
+        let hwnd = self.win.0;
+        if let Some(v) = self.tabs.iter().find(|t| t.id == f.id).and_then(|t| t.view.as_ref()) {
+            let _ = v.evaluate_script(
+                "if(document.fullscreenElement)document.exitFullscreen().catch(()=>{})",
+            );
+        }
+        design::square(hwnd, false);
+        if IsIconic(hwnd) == 0 {
+            SetWindowPlacement(hwnd, &f.place);
+        }
     }
     unsafe fn layout(&self) {
         let mut r = RECT::default();
@@ -378,18 +470,30 @@ impl App {
             return;
         }
         let t = &self.tabs[self.active];
+        if let (Some(_), Some(v)) = (&self.full, &t.view) {
+            for f in [self.edit, self.search] {
+                ShowWindow(f, SW_HIDE);
+            }
+            for kind in [pop::LIST, pop::TIP] {
+                pop::hide(kind);
+            }
+            let _ = v.set_bounds(wry::Rect {
+                position: wry::dpi::PhysicalPosition::new(0, 0).into(),
+                size: wry::dpi::PhysicalSize::new(w as u32, h as u32).into(),
+            });
+            return;
+        }
+        ShowWindow(self.edit, SW_SHOWNA);
         let home = t.view.is_none();
         if SCENE.with_borrow(|s| s.home) != home {
             if home && self.mini.is_none() {
                 self.background()
             } else {
-                wallpaper(None)
+                wallpaper(self.win.0, None, None)
             }
         }
-        let theme = self.num("theme").min(3);
-        let color = self.config["accent"]
-            .as_u64()
-            .map_or(design::ACCENTS[theme], |c| c as u32 & 0xffffff);
+        let theme = self.num("theme").min(design::LAST);
+        let color = self.accent();
         let white = 0xf5f6fa;
         let muted = 0xbebec9;
         let dark = 0x101012;
@@ -403,7 +507,11 @@ impl App {
             + if video || floating { 76 } else { 0 };
         let addr = w - 168 - right;
         MoveWindow(self.edit, 202, 59, (addr - 47).max(60), 24, 1);
-        let body = if self.panel != 0 { w - 292 } else { w };
+        let body = w - match self.panel {
+            0 => 0,
+            3 => (w * 35 / 100).clamp(340, 440),
+            _ => 292,
+        };
         let sw = (body - 48).min(660);
         let cy = (h + BAR) / 2 + 8;
         let sy = cy + 4;
@@ -434,7 +542,7 @@ impl App {
             s.gauges = Some(self.meter.gauges());
             s.add(rect(13, 10, 31, 24), "", -20, white, 0, Home);
             let meter = self.on("meter") && w > 858;
-            let end = w - if meter { 466 } else { 332 };
+            let end = w - if meter { 474 } else { 332 };
             let pins = self.tabs.iter().take_while(|t| t.fixed).count();
             let mut x = 56;
             for (n, tab) in self.tabs.iter().enumerate().take(pins) {
@@ -447,9 +555,9 @@ impl App {
                     -15,
                     if active { white } else { muted },
                     if active {
-                        [0x262528, 0x2a2042, 0x193243, 0x232323][theme]
+                        design::ACTIVE[theme]
                     } else {
-                        [0x1e1e21, 0x211933, 0x132938, 0x121212][theme]
+                        design::PIN[theme]
                     },
                     Select(n),
                 );
@@ -491,7 +599,7 @@ impl App {
                     if tab.private {
                         if active { 0x46285e } else { 0x2a1c38 }
                     } else if active {
-                        [0x262528, 0x2a2042, 0x193243, 0x232323][theme]
+                        design::ACTIVE[theme]
                     } else {
                         0
                     },
@@ -506,7 +614,7 @@ impl App {
             }
             if meter {
                 s.add(
-                    rect(w - 450, 4, 185, 36),
+                    rect(w - 458, 4, 183, 36),
                     &self.meter.text,
                     13,
                     white,
@@ -517,7 +625,7 @@ impl App {
                 s.add(rect(w - 315, 5, 36, 35), "", 16, white, 0, Panel(1))
             }
             s.add(
-                rect(w - 265, 6, 118, 32),
+                rect(w - 271, 6, 124, 32),
                 if self.gaming() {
                     if self.manual {
                         "Gaming"
@@ -719,6 +827,9 @@ impl App {
             if self.panel != 0 {
                 self.drawer(s, body, h, color);
             }
+            let mark = s.labels.iter().find(|l| l.0.top == 4 && matches!(l.5, Select(n) if n == self.active));
+            let mark = mark.map(|l| (l.0.left + l.0.right) as f32 / 2.);
+            anim::placed(self.win.0, s.labels.len(), self.panel != 0, mark);
         });
         if self.query.is_empty() {
             pop::hide(pop::LIST);
@@ -758,6 +869,11 @@ impl App {
         pop::list(self.win.0, (x, y, w), hits, &self.query, color);
     }
     unsafe fn sync(&mut self, focus: bool) {
+        // Al cambiar de pestaña o cerrarla, la pantalla completa termina.
+        let t = &self.tabs[self.active];
+        if self.full.as_ref().is_some_and(|f| f.id != t.id || t.view.is_none()) {
+            self.leave_full();
+        }
         self.manage_views();
         self.open_or_focus(focus);
         self.remember_session();
@@ -822,7 +938,7 @@ impl App {
         }
     }
     unsafe fn open_or_focus(&mut self, focus: bool) {
-        let theme = self.num("theme").min(3);
+        let theme = self.num("theme").min(design::LAST);
         let t = &mut self.tabs[self.active];
         let mut failed = false;
         if !t.url.is_empty() && t.view.is_none() {
@@ -837,6 +953,11 @@ impl App {
                 builder
             } else {
                 builder.with_additional_browser_args(&self.args)
+            };
+            let popup = self.popup.take();
+            let builder = match &popup {
+                Some(p) => builder.with_environment(p.env.clone()),
+                None => builder,
             };
             let v = builder
                 .with_incognito(t.private)
@@ -875,7 +996,12 @@ impl App {
                 })
                 .build_as_child(&self.win);
             if let Ok(v) = v {
-                if engine::attach(&v, id, self.filter.clone()).is_ok() && v.load_url(&t.url).is_ok()
+                if engine::attach(&v, id, self.filter.clone()).is_ok()
+                    && match &popup {
+                        // La carga la dirige la página que la abrió.
+                        Some(p) => p.accept(&v).is_ok(),
+                        None => v.load_url(&t.url).is_ok(),
+                    }
                 {
                     t.view = Some(Rc::new(v))
                 } else {
@@ -941,15 +1067,22 @@ impl App {
         let mut focus = false;
         if matches!(
             &a,
-            Go(_) | Open(_) | Link(..) | External(_) | NewPrivate | Reopen | Select(_) | Close(_) | New | Home | Float | Dock | Settings | Submit
+            Go(_) | Open(_) | Link(..) | Popup(..) | Wide | External(_) | NewPrivate | Reopen | Select(_) | Close(_) | New | Home | Float | Dock | Settings | Submit
         ) {
             self.query.clear();
         }
         match a{
- VideoFull(_,_)|NoneOp|Chart(_)|Clock=>return true,
+ NoneOp|Chart(_)|Clock=>return true,
+ VideoFull(id,on)=>{if on{if self.tabs[i].id!=id{return true}self.enter_full(true)}else if self.full.as_ref().is_some_and(|f|f.id==id&&f.page){self.leave_full()}else{return true}},
+ Wide=>{if self.full.is_some(){self.leave_full()}else{self.enter_full(false);if self.full.is_none(){return true}self.notify("Pulsa F11 para salir de la pantalla completa.")}},
+ Popup(id,s,p)=>{let private=self.tabs.iter().chain(self.mini.iter().map(|m|&m.tab)).any(|t|t.id==id&&t.private);self.popup=Some(p);self.active=self.tabs.len();self.tabs.push(Tab{url:s,opener:id,private,..Default::default()});focus=true},
+ Shut(id)=>{if let Some(n)=self.tabs.iter().position(|t|t.id==id){if self.tabs[n].fixed{self.tabs[n].unload();if n==i{self.active=self.tabs.len();self.tabs.push(Tab::default())}}else{self.tabs[n].downloads=0;queue(Close(n));return true}}else{return true}},
+ Crashed=>{if self.tabs.iter().all(|t|t.view.is_none())&&self.mini.is_none(){return true}
+ if let Some(m)=&mut self.mini{m.tab.unload();}self.dock();for t in &mut self.tabs{t.unload();t.downloads=0;}
+ self.notify("El motor web se cerró por un error. RIFT ha recargado la página.")},
  Minimize=>{ShowWindow(hwnd,SW_MINIMIZE);return true},
  Maximize=>{ShowWindow(hwnd,if IsZoomed(hwnd)==0{SW_MAXIMIZE}else{SW_RESTORE});return true},
- Panel(n)=>{self.panel=if n==self.panel{0}else{n};self.query.clear()},
+ Panel(n)=>{self.scroll.set(0);self.panel=if n==self.panel{0}else{n};self.query.clear()},
  Favicon(id,pic)=>{if let Some(p)=&pic{if let Some(t)=self.tabs.iter().find(|t|t.id==id){self.site_icon(&t.url,p)}}if let Some(t)=self.tabs.iter_mut().find(|t|t.id==id){t.icon=pic}else{return true}},
  Audio(id,yes)=>{if let Some(t)=self.tabs.iter_mut().find(|t|t.id==id){t.audio=yes}else if let Some(m)=&mut self.mini{if m.tab.id==id{m.tab.audio=yes}}else{return true}},
  Suspend=>{let old=self.manual;self.manual=true;self.manage_views();self.manual=old;},
@@ -971,10 +1104,10 @@ impl App {
  // Un enlace que solo descarga deja una pestaña sin página: se cierra al terminar.
  if !start{if let Some(n)=self.tabs.iter().position(|t|t.id==id&&t.downloads==0&&!t.fixed&&t.view.as_ref().and_then(|v|v.url().ok()).is_some_and(|u|u.is_empty()||u=="about:blank")){self.query.clear();queue(Close(n))}}return true},
  Hibernate=>{self.hibernate();},
- Loading(id,stage)=>{if let Some(n)=self.tabs.iter().position(|t|t.id==id){self.tabs[n].loading=stage;if let Some(v)=&self.tabs[n].view{engine::backdrop(v,if stage==30||stage==70{design::BARS[self.num("theme").min(3)]}else{0xffffff});}if n==self.active{SCENE.with_borrow_mut(|s|{s.progress=stage;InvalidateRect(hwnd,&rect(0,BAR-3,s.width,3),0);});}}return true},
+ Loading(id,stage)=>{if let Some(n)=self.tabs.iter().position(|t|t.id==id){self.tabs[n].loading=stage;if let Some(v)=&self.tabs[n].view{engine::backdrop(v,if stage==30||stage==70{design::BARS[self.num("theme").min(design::LAST)]}else{0xffffff});}if n==self.active{SCENE.with_borrow_mut(|s|{s.progress=stage;InvalidateRect(hwnd,&rect(0,BAR-3,s.width,3),0);});anim::progress(hwnd,stage);}}return true},
  TabMenu(n)=>{if let Some(t)=self.tabs.get(n){let mut items=vec![(if t.fixed{"Soltar pestaña"}else{"Fijar pestaña"}.to_owned(),if t.fixed||allowed(&t.url)&&!t.private{FixTab(n)}else{NoneOp})];if allowed(&t.url){items.push(("Añadir al inicio".into(),SiteTab(n)))}if !t.fixed{items.push(("Cerrar pestaña".into(),Close(n)))}if !self.closed.is_empty(){items.push(("Reabrir pestaña cerrada".into(),Reopen))}menu(hwnd,items)}return true},
  FixTab(n)=>{if !self.fix_tab(n){self.notify("Puedes fijar hasta 8 pestañas.");return true}},
- Accent=>{if let Some(c)=design::pick_color(hwnd,SCENE.with_borrow(|s|s.color)){self.config["accent"]=json!(design::legible(c));self.save();}},
+ Accent=>{if let Some(c)=design::pick_color(hwnd,SCENE.with_borrow(|s|s.color)){self.config["accent"]=json!(design::legible(c));if self.tabs[i].view.is_none(){self.background()}self.save();}},
  Boost=>{self.manual=true;self.panel=0;self.query.clear();self.hibernate();ShowWindow(hwnd,SW_MINIMIZE);self.manage_views()},
  Vault=>{self.vault_menu();return true},
  VaultStore=>{self.vault_store();focus=true},
@@ -1001,7 +1134,7 @@ impl App {
  Close(index)=>{let n=if index==usize::MAX{i}else{index};if n>=self.tabs.len()||self.tabs[n].fixed||(self.tabs[n].downloads>0&&!ask::confirm(hwnd,"Esta pestaña está descargando un archivo. Si la cierras, la descarga puede interrumpirse. ¿Cerrarla?","Cerrar pestaña")){return true}
  let back=if n==i{self.tabs[n].opener}else{0};let t=self.tabs.remove(n);if !t.private&&allowed(&t.url){self.closed.push((t.url,t.title));if self.closed.len()>25{self.closed.remove(0);}}if self.tabs.is_empty(){self.tabs.push(Tab::default())}
  if n<i||self.active==self.tabs.len(){self.active-=1}if back!=0{if let Some(p)=self.tabs.iter().position(|t|t.id==back){self.active=p}}focus=true},
- Select(n)=>{self.active=if n==usize::MAX{(i+1)%self.tabs.len()}else{n.min(self.tabs.len()-1)};focus=true},
+ Select(n)=>{self.active=target(n,i,self.tabs.len());focus=true},
  Search=>{SetFocus(self.search);return true}, Submit=>{let mut b=vec![0;GetWindowTextLengthW(self.search)as usize+1];let n=GetWindowTextW(self.search,b.as_mut_ptr(),b.len()as _);if n>0{queue(Go(String::from_utf16_lossy(&b[..n as usize])))}else{SetFocus(self.search);}return true}, Focus=>{SetFocus(self.edit);SendMessageW(self.edit,0xb1,0,-1);return true},
  Home=>{if self.tabs[i].view.is_some(){let private=self.tabs[i].private;self.active=self.tabs.len();self.tabs.push(Tab{private,..Default::default()});}focus=true},
  Open(s)=>{if allowed(&s){let(opener,private)=(self.tabs[i].id,self.tabs[i].private);self.active=self.tabs.len();self.tabs.push(Tab{url:s,opener,private,..Default::default()});focus=true}},
@@ -1021,11 +1154,12 @@ impl App {
  Pin=>{self.pinned=!self.pinned;SetWindowPos(hwnd,if self.pinned{HWND_TOPMOST}else{HWND_NOTOPMOST},0,0,0,0,SWP_NOMOVE|SWP_NOSIZE);},
  Game=>{if self.on("auto")&&self.meter.playing{self.config["auto"]=json!(false);self.manual=false;self.save();self.notify("Detección automática desactivada. Puedes volver a activarla en Ajustes.")}else{self.manual=!self.manual}},
  Protect=>self.tabs[i].protected=!self.tabs[i].protected,
+ Section(n)=>{self.section.set(n);self.scroll.set(0);self.layout();anim::turn(hwnd);return true},
  Settings=>{self.panel=if self.panel==3{0}else{3};self.scroll.set(0)},
- Scroll(d)=>{if self.panel==3{self.scroll.set(self.scroll.get().saturating_add_signed(d as isize));self.layout();}return true},
+ Scroll(d)=>{if matches!(self.panel,2|3){self.scroll.set(self.scroll.get().saturating_add_signed(d as isize));self.layout();}return true},
  Toggle(k)=>{self.query.clear();self.config[k]=json!(!self.on(k));self.filter.on.set(self.on("ads"));if k=="full_video"||k=="ultra"{for t in &self.tabs{self.tune(t,false)}if let Some(m)=&self.mini{self.tune(&m.tab,true)}}self.save();},
  Set(k,n)=>{if k=="wall"&&n==2&&!self.root.join("fondo.png").exists(){self.notify(&lang::fill("Guarda una imagen PNG en {} y vuelve a elegir esta opción.",&[&self.root.join("fondo.png").to_string_lossy()]));return true}
- self.config[k]=json!(n);if k=="engine"{seek::set(n)}if k=="lang"&&lang::set(n){for f in[self.edit,self.search]{InvalidateRect(f,null_mut(),1);}}if k=="theme"{self.config["wall"]=json!(0);self.config["accent"]=Value::Null}if (k=="wall"||k=="theme")&&self.tabs[i].view.is_none(){self.background()}self.save();},
+ self.config[k]=json!(n);if k=="engine"{seek::set(n)}if k=="lang"&&lang::set(n){for f in[self.edit,self.search]{InvalidateRect(f,null_mut(),1);}}if k=="theme"{self.config["wall"]=json!(0);self.config["accent"]=Value::Null}if matches!(k,"wall"|"theme"|"accent")&&self.tabs[i].view.is_none(){self.background()}self.save();},
  Favorite=>{let u=&self.tabs[i].url;if allowed(u){remember(&mut self.config,"favorites",u,true);self.save();}else{queue(Library(true))}},
  Library(fav)=>{
  let key=if fav{"favorites"}else{"history"};let mut items=vec![(tr(if fav{"Favoritos"}else{"Historial"}).to_uppercase(),NoneOp)];
@@ -1058,7 +1192,7 @@ impl App {
  }}if let Some(t)=self.tabs.iter().find(|t|t.id==id){self.tune(t,false)}},
  Title(id,s)=>{if self.smoke&&s=="Resumed"{assert!(self.filter.count.get()>0);self.handle(Downloads);assert_eq!(self.panel,4);self.handle(Downloads);assert_eq!(self.panel,0);self.pop_out();let m=self.mini.as_ref().unwrap();assert_eq!(GetParent(m.tab.view.as_ref().unwrap().hwnd().0),m.hwnd);assert_ne!(GetWindowLongW(m.hwnd,GWL_EXSTYLE)as u32&WS_EX_TOPMOST,0);for (w,h) in [(240,200),(860,535),(480,334)]{SetWindowPos(m.hwnd,null_mut(),0,0,w,h,SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);let mut r=RECT::default();GetClientRect(m.hwnd,&mut r);let mut child=RECT::default();GetClientRect(m.tab.view.as_ref().unwrap().hwnd().0,&mut child);assert_eq!((child.right,child.bottom),(r.right-10,r.bottom-10));}mini::verify(m.hwnd);mini::verify_ghost(m.hwnd);mini::toggle_pin(m.hwnd);assert_eq!(GetWindowLongW(m.hwnd,GWL_EXSTYLE)as u32&WS_EX_TOPMOST,0);self.dock();assert!(self.mini.is_none());assert_eq!(GetParent(self.tabs[0].view.as_ref().unwrap().hwnd().0),hwnd);self.verify_session();return false} if self.smoke&&s=="RiftReady"&&self.tabs.len()==1{click(hwnd,Favorite);click(hwnd,New);queue(Protect);click(hwnd,Game)} if let Some(t)=self.tabs.iter_mut().find(|t|t.id==id){if t.title==s{return true}t.title=s}self.keep_title(id)},
  Paused(id,ok)=>{if self.smoke{assert!(ok);queue(Select(0));queue(Verify)} if let Some(t)=self.tabs.iter_mut().find(|t|t.id==id){if t.hidden.is_none()||t.protected{if let Some(v)=&t.view{engine::resume(v)}t.sleep=0}else{t.sleep=if ok{2}else{0};if !ok{return true}}}},
- Help=>self.alert("Ctrl + L   Dirección\nCtrl + T   Nueva pestaña\nCtrl + Shift + T   Reabrir pestaña cerrada\nCtrl + Shift + N   Nueva pestaña privada\nCtrl + W   Cerrar\nCtrl + Tab   Siguiente\nCtrl + D   Favorito\nCtrl + B   Favoritos\nCtrl + J   Descargas\nCtrl + H   Historial\nF5   Recargar\nCtrl + ,   Ajustes\n\nVentana flotante:\nCtrl + Alt + G   Ghost\nCtrl + Alt + P   Pausa\nRueda sobre su barra: opacidad\n\nGaming intenta suspender las pestañas ocultas sin audio. Protege las llamadas y los formularios importantes. Para añadir juegos, escribe un ejecutable por línea en juegos.txt en la carpeta de datos."),
+ Help=>self.alert("Ctrl + L   Dirección\nCtrl + T   Nueva pestaña\nCtrl + Shift + T   Reabrir pestaña cerrada\nCtrl + Shift + N   Nueva pestaña privada\nCtrl + W   Cerrar\nCtrl + Tab   Siguiente\nCtrl + D   Favorito\nCtrl + B   Favoritos\nCtrl + J   Descargas\nCtrl + H   Historial\nF5   Recargar\nF11   Pantalla completa\nCtrl + ,   Ajustes\n\nVentana flotante:\nCtrl + Alt + G   Ghost\nCtrl + Alt + P   Pausa\nRueda sobre su barra: opacidad\n\nGaming intenta suspender las pestañas ocultas sin audio. Protege las llamadas y los formularios importantes. Para añadir juegos, escribe un ejecutable por línea en juegos.txt en la carpeta de datos."),
  Verify=>{if self.smoke{assert!(self.tabs.len()==2&&self.gaming()&&self.tabs[1].protected&&i==0&&self.tabs[0].sleep==0&&entries(&self.config,"history").len()==1&&entries(&self.config,"favorites").len()==1);self.tabs[0].view.as_ref().unwrap().evaluate_script("document.title='Resumed'").unwrap();}}
  }
         self.sync(focus);
@@ -1147,7 +1281,7 @@ fn main() {
         let hwnd = CreateWindowExW(
             0,
             class.as_ptr(),
-            wide("RIFT   /   0.7").as_ptr(),
+            wide("RIFT").as_ptr(),
             WS_POPUP
                 | WS_THICKFRAME
                 | WS_SYSMENU
@@ -1213,6 +1347,8 @@ fn main() {
             closed: vec![],
             ready: None,
             asked: None,
+            full: None,
+            popup: None,
             panel: 0,
             query: String::new(),
             searching: false,
@@ -1237,6 +1373,7 @@ fn main() {
             session: String::new(),
             slow: false,
             scroll: Cell::new(0),
+            section: Cell::new(0),
         };
         app.filter.on.set(app.on("ads"));
         let _ = app.filter.list.set(block::domains(
@@ -1283,11 +1420,12 @@ fn main() {
             app.filter
                 .test_url
                 .replace(Some(format!("{url}rift-test-ad")));
-            for n in [0, 1, 2, 3, 0] {
+            for n in [0, 1, 2, 3, 4, 5, 6, 7, 0] {
                 app.handle(Set("theme", n));
                 SCENE.with_borrow(|s| {
                     assert_eq!(s.theme, n);
-                    assert_eq!(s.image.is_null(), n == 3);
+                    assert_eq!(s.photo.is_none(), n >= 3);
+                    assert_eq!(s.scene.is_some(), n > 3);
                     assert!(s.icons.iter().all(|i| !i.0.is_null()));
                 });
             }
@@ -1303,14 +1441,15 @@ fn main() {
             app.handle(Settings);
             let eco = app.on("ultra");
             let shown = || SCENE.with_borrow(|s| s.rows.len());
-            assert!(shown() > 5);
-            app.handle(Scroll(8));
-            assert!(app.scroll.get() > 0);
+            for n in 0..settings::SECTIONS.len() {
+                app.handle(Section(n));
+                assert!(shown() > 1);
+                app.handle(Scroll(999));
+                assert!(shown() > 1);
+            }
             app.handle(Toggle("ultra"));
             assert_ne!(app.on("ultra"), eco);
             app.handle(Toggle("ultra"));
-            app.handle(Scroll(999));
-            assert!(shown() > 5);
             app.handle(Dismiss);
             assert_eq!(shown(), 0);
             app.query = "you".into();
@@ -1417,7 +1556,11 @@ fn main() {
         drop(app);
         DestroyWindow(hwnd);
         DeleteObject(font);
-        wallpaper(None);
+        wallpaper(null_mut(), None, None);
+        // Ningún hilo puede usar GDI+ después de cerrarlo.
+        for job in ui::JOBS.take() {
+            let _ = job.join();
+        }
         SCENE.with_borrow_mut(|s| *s = Scene::default());
         GdiplusShutdown(token);
         CoUninitialize();

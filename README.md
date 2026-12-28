@@ -4,13 +4,25 @@
 
 RIFT es un navegador experimental escrito en Rust para quienes quieren consultar una guía, mantener música de fondo o tener varias pestañas abiertas mientras juegan. Su función principal es **suspender las páginas ocultas y dejar que el usuario elija cuáles deben seguir activas**.
 
-[Descargar RIFT 0.7 para Windows x64](https://github.com/ordasin/rift/releases/download/v0.7.0/RIFT-0.7.exe) · [Notas de la versión](https://github.com/ordasin/rift/releases/tag/v0.7.0) · [Informar de un problema](https://github.com/ordasin/rift/issues)
+[Descargar RIFT 0.8 para Windows x64](https://github.com/ordasin/rift/releases/download/v0.8.0/RIFT-0.8.exe) · [Notas de la versión](https://github.com/ordasin/rift/releases/tag/v0.8.0) · [Informar de un problema](https://github.com/ordasin/rift/issues)
 
 [Ver las capturas de RIFT](docs/galeria.md) · [Novedades y correcciones](CHANGELOG.md)
 
-## Novedades de la 0.7: listo para el día a día
+## Novedades de la 0.8: fondos vivos, cristal y fluidez
 
-![Inicio de RIFT 0.7 con accesos editables e indicador de RAM y CPU](docs/inicio07.png)
+![Inicio de RIFT 0.8 con el tema Aurora](docs/inicio08.png)
+
+- **Cuatro temas nuevos y siete fondos** dibujados por RIFT con el color que elijas, en **Personalizar**.
+- **Ajustes por secciones**, con iconos y una explicación corta en cada opción.
+- **Vídeo a pantalla completa** en todo el monitor, y F11 para cualquier página.
+- **Inicios de sesión en ventana emergente:** la ventana sigue conectada con la página que la abrió.
+- **Animaciones al ritmo del monitor**, que se apagan en modo Gaming.
+
+| Temas y fondos | Ajustes |
+| --- | --- |
+| ![Selector de temas y fondos](docs/temas08.png) | ![Ajustes por secciones](docs/ajustes08.png) |
+
+## Novedades de la 0.7: listo para el día a día
 
 | Función | Qué hace | Dónde está |
 | --- | --- | --- |
@@ -25,9 +37,7 @@ RIFT es un navegador experimental escrito en Rust para quienes quieren consultar
 | **Descargas** | Progreso, cancelar, reintentar y abrir el archivo o su carpeta. | Ctrl + J |
 | **Accesos del inicio** | Hasta ocho, para añadir, ordenar, renombrar o quitar. | **Añadir** y clic derecho |
 
-| Ajustes | Sugerencias |
-| --- | --- |
-| ![Panel de ajustes](docs/ajustes07.png) | ![Lista de sugerencias](docs/sugerencias07.png) |
+![Lista de sugerencias](docs/sugerencias07.png)
 
 ## Menos memoria mientras juegas
 
@@ -48,9 +58,9 @@ RIFT es un navegador experimental escrito en Rust para quienes quieren consultar
 
 Hibernar equivale a cerrar la página: **se pierde lo escrito en formularios sin enviar**. RIFT excluye las pestañas protegidas, las que suenan y las que tienen descargas en curso. De forma predeterminada solo se hiberna a mano. En **⚙** puedes hacerlo tras 30 o 60 minutos.
 
-## Cuatro temas nativos
+## Temas nativos
 
-Pulsa **Personalizar** en la esquina inferior derecha de una pestaña nueva. El diseño se aplica de inmediato y se guarda en el perfil. Carbon combina carbón y rojo, Phantom usa tonos violeta, Ice utiliza azul glaciar y OLED combina fondo negro con detalles blancos.
+Pulsa **Personalizar** en la esquina inferior derecha de una pestaña nueva. El diseño se aplica de inmediato y se guarda en el perfil. Carbon combina carbón y rojo, Phantom usa tonos violeta, Ice utiliza azul glaciar y OLED combina fondo negro con detalles blancos. Synth, Aurora, Dune y Rose usan fondos dibujados por RIFT.
 
 | Carbon | Phantom con el panel de rendimiento |
 | --- | --- |
@@ -66,7 +76,7 @@ Pulsa **Personalizar** en la esquina inferior derecha de una pestaña nueva. El 
 
 ## Primeros pasos
 
-1. Necesitas Windows x64 y [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). Si ya tienes el runtime, basta con descargar y ejecutar **RIFT-0.7.exe**. El binario es experimental y no lleva firma digital, así que Windows puede mostrar un aviso de editor desconocido. Incluye en sus propiedades el autor y la versión.
+1. Necesitas Windows x64 y [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). Si ya tienes el runtime, basta con descargar y ejecutar **RIFT-0.8.exe**. El binario es experimental y no lleva firma digital, así que Windows puede mostrar un aviso de editor desconocido. Incluye en sus propiedades el autor y la versión.
 2. Escribe una dirección o una búsqueda. El inicio incluye accesos a Discord, YouTube, Twitch y Steam.
 3. En una pestaña que deba seguir funcionando, pulsa **Proteger**. Es recomendable para llamadas, descargas y formularios importantes.
 4. Activa **Gaming** o abre un juego reconocido. Las pestañas que WebView2 consiga suspender mostrarán **Zz**. Selecciona una para reanudarla.
@@ -75,7 +85,7 @@ Pulsa **Personalizar** en la esquina inferior derecha de una pestaña nueva. El 
 Puedes contrastar el archivo descargado con la huella SHA-256 publicada en las notas de versión mediante PowerShell.
 
 ~~~powershell
-Get-FileHash .\RIFT-0.7.exe -Algorithm SHA256
+Get-FileHash .\RIFT-0.8.exe -Algorithm SHA256
 ~~~
 
 ## YouTube en una ventana flotante
@@ -133,6 +143,8 @@ Desactiva la detección en **⚙ → Detectar juegos automáticamente**. Pulsar 
 | Ctrl + T / Ctrl + W | Abrir / cerrar pestaña |
 | Ctrl + Mayús + T | Reabrir la última pestaña cerrada |
 | Ctrl + Mayús + N | Abrir una pestaña privada |
+| Ctrl + 1 a 9 | Ir a una pestaña |
+| F11 | Pantalla completa |
 | Ctrl + Tab | Pasar a la pestaña siguiente |
 | Ctrl + R o F5 | Recargar |
 | Ctrl + D | Añadir o quitar un favorito |
@@ -146,7 +158,7 @@ Usa **⚙** para abrir los ajustes, gestionar el historial, mostrar el monitor y
 
 ## Privacidad y almacenamiento
 
-RIFT 0.7 conserva la carpeta de 0.2 para mantener los datos de quienes actualicen. Abre **%LOCALAPPDATA%\Rift\0.2** en el Explorador de Windows. Evita ejecutar ambas versiones a la vez.
+RIFT 0.8 conserva la carpeta de 0.2 para mantener los datos de quienes actualicen. Abre **%LOCALAPPDATA%\Rift\0.2** en el Explorador de Windows. Evita ejecutar ambas versiones a la vez.
 
 | Archivo o carpeta | Contenido |
 | --- | --- |
@@ -175,8 +187,8 @@ En una comparación local de la versión 0.3 en la portada de YouTube con perfil
 Ejecuta cada variante por separado en una carpeta con permiso de escritura. Cada prueba abre la portada de YouTube con un perfil temporal, registra muestras cada tres segundos y se cierra. La primera fila corresponde al estado previo a la navegación. Los registros se amplían en cada ejecución y los perfiles de prueba quedan en la carpeta temporal de Windows.
 
 ~~~powershell
-Start-Process .\RIFT-0.7.exe -ArgumentList '--base' -Wait
-Start-Process .\RIFT-0.7.exe -ArgumentList '--bench' -Wait
+Start-Process .\RIFT-0.8.exe -ArgumentList '--base' -Wait
+Start-Process .\RIFT-0.8.exe -ArgumentList '--bench' -Wait
 Get-Content .\base.log, .\eco.log
 ~~~
 
@@ -195,6 +207,8 @@ RIFT usa el motor de Microsoft Edge WebView2, basado en Chromium. Rust gestiona 
 | [lang.rs](src/lang.rs) | Idiomas. Los textos están en [langs.txt](src/langs.txt), una línea por mensaje. |
 | [sites.rs](src/sites.rs) | Accesos del inicio. |
 | [ask.rs](src/ask.rs) | Preguntas y avisos propios. |
+| [scene.rs](src/scene.rs) | Fondos dibujados y cristal. |
+| [anim.rs](src/anim.rs) | Animaciones. |
 | [seek.rs](src/seek.rs) | Buscadores. |
 | [import.rs](src/import.rs) | Favoritos de otros navegadores. |
 | [system.rs](src/system.rs) | Registro como navegador y enlaces de otros programas. |

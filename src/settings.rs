@@ -40,7 +40,6 @@ fn glyph(name: &str) -> &'static str {
         "RIFT Boost" => "\u{e945}",
         "Tema y personalización" => "\u{e790}",
         "Idioma" => "\u{f2b7}",
-        "Fondo del inicio" => "\u{eb9f}",
         "Consumo en la barra" | "Rendimiento" => "\u{e9d9}",
         "Bloquear anuncios" | "Solicitudes bloqueadas" => "\u{ece4}",
         "Mis dominios bloqueados" => "\u{e70f}",
@@ -50,6 +49,59 @@ fn glyph(name: &str) -> &'static str {
         "Borrar historial…" => "\u{e74d}",
         "Suma de procesos" => "\u{e950}",
         "Atajos y ayuda" => "\u{e765}",
+        _ => "",
+    }
+}
+/// Nombre, icono y resumen de cada sección, en el orden de `rows`.
+pub const SECTIONS: [(&str, &str, &str); 7] = [
+    ("Navegador", "\u{e774}", "Buscador, favoritos y pestaña privada"),
+    ("Pestañas", "\u{e7c4}", "Qué hacen cuando no las miras"),
+    ("YouTube", "\u{e714}", "Menos distracciones y menos consumo"),
+    ("Juego", "\u{e7fc}", "Recursos para lo que estás jugando"),
+    ("Aspecto", "\u{e790}", "Tema, idioma y barra"),
+    ("Privacidad y datos", "\u{e72e}", "Lo que se guarda y lo que se bloquea"),
+    ("Información", "\u{e946}", "Versión, consumo y ayuda"),
+];
+/// Explicación corta bajo el nombre de cada ajuste.
+fn about(name: &str) -> &'static str {
+    match name {
+        "Nueva pestaña privada" => "No deja historial ni cookies",
+        "Reabrir pestaña cerrada" => "Recupera la última de esta sesión",
+        "Buscador" => "Se usa al escribir en la barra",
+        "Importar favoritos" => "Desde Chrome, Edge, Brave y otros",
+        "Navegador predeterminado" => "Abre en RIFT los enlaces de Windows",
+        "Suspender inactivas" => "Pausa las que no usas",
+        "Hibernar solas" => "Libera casi toda su memoria",
+        "Restaurar al abrir" => "Vuelve a cargar la última sesión",
+        "Proteger esta pestaña" => "Nunca se suspende ni se hiberna",
+        "Hibernar ahora" => "Libera la memoria de las demás",
+        "Grupos de Vault" => "Guarda y recupera grupos de pestañas",
+        "Ver todas" => "Lista de pestañas abiertas",
+        "Eco: ocultar extras" => "Quita comentarios y recomendaciones",
+        "Ultra Eco: máx. 720p" => "Baja la calidad para gastar menos",
+        "Devolver el vídeo" => "Cierra la ventana flotante",
+        "Ghost · Ctrl+Alt+G" => "Los clics atraviesan el vídeo",
+        "Flotar el vídeo" => "Lo separa en una ventana pequeña",
+        "Modo Gaming" => "Suspende las pestañas ocultas",
+        "Detectar juegos" => "Activa Gaming al abrir un juego",
+        "Ventana siempre encima" => "RIFT queda por delante de todo",
+        "RIFT Boost" => "Libera memoria y minimiza RIFT",
+        "Tema y personalización" => "Colores, fondos y reloj",
+        "Idioma" => "Cambia al momento",
+        "Consumo en la barra" => "Muestra RAM y CPU arriba",
+        "Bloquear anuncios" => "Corta anuncios y rastreadores",
+        "Mis dominios bloqueados" => "Tu propia lista, uno por línea",
+        "Solicitudes bloqueadas" => "Desde que abriste RIFT",
+        "Guardar historial" => "Solo en este equipo",
+        "Historial" => "Páginas visitadas",
+        "Favoritos" => "Páginas guardadas",
+        "Descargas" => "Archivos de esta sesión",
+        "Borrar historial…" => "No se puede deshacer",
+        "Rendimiento" => "Gráficas de memoria y procesador",
+        "Suma de procesos" => "Incluye memoria compartida",
+        "Actualizar solo" => "Busca una versión nueva cada día",
+        "Versión" => "La que estás usando",
+        "Atajos y ayuda" => "Todas las teclas de RIFT",
         _ => "",
     }
 }
@@ -134,13 +186,6 @@ impl App {
 
         add("Aspecto", None, NoneOp);
         add("Tema y personalización", open(), Panel(2));
-        let wall = self.num("wall");
-        let own = self.root.join("fondo.png").exists();
-        add(
-            "Fondo del inicio",
-            value(["Tema", "Negro", "fondo.png", "Imagen"][wall.min(3)].into()),
-            Set("wall", next(if own { &[0, 1, 2] } else { &[0, 1] }, wall)),
-        );
         let choice = self.num("lang");
         let name = match choice.checked_sub(1).and_then(|n| lang::ALL.get(n)) {
             Some(l) => l.0,
@@ -195,35 +240,49 @@ impl App {
         accent: u32,
         tile: u32,
     ) {
-        const STEP: i32 = 37;
-        let rows = self.rows();
-        let top = BAR + 54;
+        const STEP: i32 = 54;
+        const RAIL: i32 = 54;
+        let now = self.section.get().min(SECTIONS.len() - 1);
+        let top = BAR + 58;
+        for (n, (_, icon, _)) in SECTIONS.iter().enumerate() {
+            let on = n == now;
+            let r = rect(x - 6, top + n as i32 * 50, 44, 44);
+            let fg = if on { design::mix(accent, 0xffffff, 35) } else { 0xb4b4c0 };
+            s.add(r, *icon, 17, fg, if on { design::mix(tile, accent, 28) } else { 0 }, Section(n));
+            if on {
+                s.add(rect(x - 11, r.top + 12, 3, 20), "", 13, 0, accent, NoneOp);
+            }
+        }
+        let (x, width) = (x + RAIL, width - RAIL);
+        let (name, icon, text) = SECTIONS[now];
+        s.add(rect(x, top, width, 66), name, -17, 0xffffff, design::mix(tile, accent, 24), NoneOp);
+        s.look(|l| {
+            l.icon = icon;
+            l.detail = Some(tr(text));
+            l.banner = true;
+        });
+        let rows: Vec<Row> = self
+            .rows()
+            .split(|r| r.1.is_none())
+            .filter(|part| !part.is_empty())
+            .nth(now)
+            .unwrap_or_default()
+            .to_vec();
+        let top = top + 76;
         let count = rows.len();
         let fit = (((h - top - 10) / STEP).max(1) as usize).min(count);
         // Al cambiar de tamaño, la posición no puede quedar más allá del final.
         let first = self.scroll.get().min(count - fit);
         self.scroll.set(first);
-        let header: Vec<bool> = rows.iter().map(|r| r.1.is_none()).collect();
         for (n, (name, side, action, icon)) in rows.into_iter().enumerate().skip(first).take(fit) {
-            let y = top + (n - first) as i32 * STEP;
+            let text = tr(about(&name));
             s.rows.insert(s.labels.len(), side);
-            s.add(
-                rect(x, y, width, STEP),
-                name,
-                if header[n] { -14 } else { 14 },
-                if header[n] { accent } else { 0xf5f5fa },
-                if header[n] { 0 } else { tile },
-                action,
-            );
-            if !header[n] {
-                // Las filas de una sección forman una sola tarjeta.
-                let begins = n == first || header[n - 1];
-                let ends = n + 1 == first + fit || header[n + 1];
-                s.look(|l| {
-                    l.icon = icon;
-                    l.joined = Some((begins, ends));
-                });
-            }
+            s.add(rect(x, top + (n - first) as i32 * STEP, width, STEP), name, 14, 0xf5f5fa, tile, action);
+            s.look(|l| {
+                l.icon = icon;
+                l.detail = Some(text);
+                l.joined = Some((n == first, n + 1 == first + fit));
+            });
         }
         if fit < count {
             // Barra fina: un clic por encima o por debajo avanza una página.
@@ -236,6 +295,17 @@ impl App {
             s.add(rect(left, at + size, 14, top + all - at - size), "", 13, 0, 0, Scroll(page));
             s.add(rect(left + 5, at, 4, size), "", 13, 0, 0x62626c, NoneOp);
         }
+    }
+}
+#[test]
+fn every_setting_is_explained() {
+    let source = include_str!("settings.rs").split("#[test]").next().unwrap();
+    for (n, part) in source.split("add(").enumerate().skip(1) {
+        let Some(name) = part.trim_start().strip_prefix('"').and_then(|p| p.split('"').next()) else {
+            continue;
+        };
+        let title = SECTIONS.iter().any(|s| s.0 == name);
+        assert!(title || !about(name).is_empty() && !glyph(name).is_empty(), "{n} {name}");
     }
 }
 #[test]

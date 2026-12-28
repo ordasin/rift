@@ -541,8 +541,9 @@ impl App {
     }
     pub unsafe fn dock(&mut self) {
         let Some(m) = &self.mini else { return };
-        let v = m.tab.view.as_ref().unwrap();
-        if v.reparent(self.win.0 as isize).is_err() {
+        // Tras un cierre del motor web no hay página que devolver.
+        let v = m.tab.view.clone();
+        if v.as_ref().is_some_and(|v| v.reparent(self.win.0 as isize).is_err()) {
             self.notify("No se pudo devolver el vídeo a RIFT.");
             return;
         }
@@ -553,7 +554,7 @@ impl App {
         if IsIconic(m.hwnd) == 0 && GetWindowRect(m.hwnd, &mut r) != 0 {
             self.config["mini"] = json!([r.left, r.top, r.right - r.left, r.bottom - r.top]);
         }
-        let _=v.evaluate_script("document.querySelector('style[data-rift-mini]')?.remove();window.dispatchEvent(new Event('resize'));");
+        if let Some(v)=v{let _=v.evaluate_script("document.querySelector('style[data-rift-mini]')?.remove();window.dispatchEvent(new Event('resize'));");}
         PLAYER.with_borrow_mut(|p| *p = std::rc::Weak::new());
         let m = self.mini.take().unwrap();
         DestroyWindow(m.hwnd);

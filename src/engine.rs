@@ -84,6 +84,25 @@ unsafe fn read_menu(
     }
     Ok(all)
 }
+/// Ventana pedida por una página, a la espera de que RIFT le dé una pestaña.
+pub struct Popup {
+    pub env: ICoreWebView2Environment,
+    args: ICoreWebView2NewWindowRequestedEventArgs,
+    wait: ICoreWebView2Deferral,
+}
+impl Popup {
+    pub unsafe fn accept(&self, v: &WebView) -> windows::core::Result<()> {
+        self.args.SetNewWindow(&v.webview())
+    }
+}
+impl Drop for Popup {
+    fn drop(&mut self) {
+        // Con o sin pestaña, la página que la pidió no puede quedarse esperando.
+        unsafe {
+            let _ = self.wait.Complete();
+        }
+    }
+}
 pub unsafe fn attach(v: &WebView, id: usize, filter: Rc<Filter>) -> windows::core::Result<()> {
     let web = v.webview();
     let env = v.environment();
@@ -181,6 +200,7 @@ pub unsafe fn attach(v: &WebView, id: usize, filter: Rc<Filter>) -> windows::cor
     }
     // Enlaces a otra ventana: pestaña nueva. Sin un clic del usuario o hacia anuncios, nada.
     let rules = filter.clone();
+    let home = env.clone();
     web.add_NewWindowRequested(
         &NewWindowRequestedEventHandler::create(Box::new(move |sender, args| {
             let Some(a) = args else {
@@ -194,8 +214,11 @@ pub unsafe fn attach(v: &WebView, id: usize, filter: Rc<Filter>) -> windows::cor
             a.IsUserInitiated(&mut asked)?;
             if rules.blocked(&uri) || rules.on.get() && !asked.as_bool() {
                 rules.count.set(rules.count.get() + 1);
-            } else if allowed(&uri) {
-                queue(Link(id, uri));
+            } else if allowed(&uri) || uri.is_empty() || uri == "about:blank" {
+                // Sigue unida a su página: de eso dependen muchos inicios de sesión y pagos.
+                let uri = if uri.is_empty() { "about:blank".into() } else { uri };
+                let wait = a.GetDeferral()?;
+                queue(Action::Popup(id, uri, Rc::new(Popup { env: home.clone(), args: a, wait })));
             } else if uri.starts_with("blob:") && asked.as_bool() {
                 // Solo existe dentro de la página que lo creó.
                 if let Some(page) = sender {
@@ -209,6 +232,27 @@ pub unsafe fn attach(v: &WebView, id: usize, filter: Rc<Filter>) -> windows::cor
     if filter.on.get() {
         web.AddScriptToExecuteOnDocumentCreated(&windows::core::HSTRING::from(block::TIDY), None)?;
     }
+    web.add_WindowCloseRequested(
+        &WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
+            queue(Action::Shut(id));
+            Ok(())
+        })),
+        &mut token,
+    )?;
+    web.add_ProcessFailed(
+        &ProcessFailedEventHandler::create(Box::new(move |_, args| {
+            let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED;
+            if let Some(a) = args {
+                a.ProcessFailedKind(&mut kind)?;
+            }
+            // Los fallos de una sola página ya los explica Edge dentro de ella.
+            if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED {
+                queue(Action::Crashed);
+            }
+            Ok(())
+        })),
+        &mut token,
+    )?;
     web.add_ContainsFullScreenElementChanged(
         &ContainsFullScreenElementChangedEventHandler::create(Box::new(move |source, _| {
             if let Some(source) = source {

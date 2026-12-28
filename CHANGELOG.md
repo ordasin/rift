@@ -1,5 +1,27 @@
 # Cambios de RIFT
 
+## 0.8.0 · Fondos vivos, cristal y pantalla completa
+
+### Novedades
+
+- **Cuatro temas nuevos:** Synth, Aurora, Dune y Rose, con vista previa de cada uno.
+- **Siete fondos dibujados por RIFT** (Aura, Aurora, Neón, Dunas, Nebulosa, Ciudad y Relieve) que toman el color elegido. No son imágenes: apenas añaden peso al ejecutable.
+- **Cristal esmerilado** en la barra, los accesos y los paneles del inicio.
+- **Animaciones** al pasar el ratón, cambiar de pestaña, de fondo o de panel. Se desactivan en modo Gaming o si Windows pide menos movimiento, y en reposo no gastan procesador.
+- **Indicador de RAM y CPU** con medidores circulares e iconos propios, y un mando en el modo Gaming.
+- **Más fluidez:** los fondos se preparan en segundo plano y las animaciones siguen el refresco del monitor. Cada fotograma al abrir un panel pasa de unos 23 ms a cerca de 1 ms en el equipo de prueba.
+- **Ajustes** rediseñados: secciones con iconos, una explicación corta en cada opción y valores a la vista.
+- **Atajos:** F11, Ctrl + 1 a 9 y Ctrl + Mayús + Tab. El botón central del ratón cierra pestañas y abre los accesos en otra.
+
+### Correcciones
+
+- El vídeo a pantalla completa ocupa todo el monitor. Antes solo llenaba la pestaña.
+- Las ventanas que abre una página siguen conectadas con ella, como necesitan muchos inicios de sesión y pagos.
+- Los formularios que abren otra pestaña ya no pierden sus datos.
+- Una página que se cierra sola cierra también su pestaña, en lugar de dejarla en negro.
+- Si el motor web se cierra por un error, RIFT vuelve a cargar la página.
+- Si la imagen de fondo ya no existe, se usa la del tema en lugar de un fondo negro. Si está dañada, un fondo dibujado.
+
 ## 0.7.0 · Uso diario, idiomas y nuevo aspecto
 
 ### Novedades

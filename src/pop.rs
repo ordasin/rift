@@ -118,6 +118,18 @@ fn soft_edges() {
     assert_eq!(at(-M, 50) >> 24, 0);
     assert_eq!(at(100, 100 + M - 1) >> 24, 0);
 }
+/// Opacidad mientras aparece: arranca al mostrarse y llega a 255 en una décima de segundo.
+unsafe fn level(hwnd: HWND) -> u8 {
+    thread_local! {static BORN: RefCell<Vec<(HWND, Instant)>> = RefCell::default();}
+    BORN.with_borrow_mut(|b| {
+        if IsWindowVisible(hwnd) == 0 {
+            b.retain(|v| v.0 != hwnd);
+            b.push((hwnd, Instant::now()));
+        }
+        let age = b.iter().find(|v| v.0 == hwnd).map_or(1., |v| v.1.elapsed().as_secs_f32() * 9.);
+        (40. + 215. * age.min(1.)) as u8
+    })
+}
 unsafe fn present(hwnd: HWND, x: i32, y: i32, w: i32, h: i32, r: f32, draw: &dyn Fn(HDC)) {
     let (fw, fh) = (w + 2 * M, h + 2 * M);
     let mut info: BITMAPINFO = std::mem::zeroed();
@@ -145,7 +157,7 @@ unsafe fn present(hwnd: HWND, x: i32, y: i32, w: i32, h: i32, r: f32, draw: &dyn
         let mode = BLENDFUNCTION {
             BlendOp: AC_SRC_OVER as u8,
             BlendFlags: 0,
-            SourceConstantAlpha: 255,
+            SourceConstantAlpha: level(hwnd),
             AlphaFormat: AC_SRC_ALPHA as u8,
         };
         UpdateLayeredWindow(
@@ -163,6 +175,7 @@ unsafe fn present(hwnd: HWND, x: i32, y: i32, w: i32, h: i32, r: f32, draw: &dyn
         DeleteObject(bmp);
         if IsWindowVisible(hwnd) == 0 {
             ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            SetTimer(hwnd, 2, USER_TIMER_MINIMUM, None);
         }
     }
     DeleteDC(dc);
@@ -393,6 +406,21 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> is
             }
             if let Some(a) = picked {
                 queue(a);
+            }
+            0
+        }
+        WM_TIMER if wp == 2 => {
+            let alpha = level(hwnd);
+            let mode = BLENDFUNCTION {
+                BlendOp: AC_SRC_OVER as u8,
+                BlendFlags: 0,
+                SourceConstantAlpha: alpha,
+                AlphaFormat: AC_SRC_ALPHA as u8,
+            };
+            let none = null_mut();
+            UpdateLayeredWindow(hwnd, none, null_mut(), null_mut(), none, null_mut(), 0, &mode, ULW_ALPHA);
+            if alpha == 255 || IsWindowVisible(hwnd) == 0 {
+                KillTimer(hwnd, 2);
             }
             0
         }

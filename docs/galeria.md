@@ -1,6 +1,14 @@
 # RIFT en imágenes
 
-[Volver al manual](../README.md) · [Descargar RIFT 0.7](https://github.com/ordasin/rift/releases/tag/v0.7.0) · [Registro de cambios](../CHANGELOG.md)
+[Volver al manual](../README.md) · [Descargar RIFT 0.8](https://github.com/ordasin/rift/releases/tag/v0.8.0) · [Registro de cambios](../CHANGELOG.md)
+
+## Novedades de la 0.8
+
+![Tema Aurora](inicio08.png)
+
+![Temas y fondos](temas08.png)
+
+![Ajustes por secciones](ajustes08.png)
 
 ## Novedades de la 0.7
 

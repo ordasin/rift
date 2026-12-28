@@ -7,9 +7,31 @@ pub const SITES: [(&str, &str); 4] = [
     ("Twitch", "twitch.tv"),
     ("Steam", "store.steampowered.com"),
 ];
-pub const THEMES: [&str; 4] = ["Carbon", "Phantom", "Ice", "OLED"];
-pub const ACCENTS: [u32; 4] = [0xff4035, 0xb18aff, 0x68dafa, 0xf5f5f5];
-pub const BARS: [u32; 4] = [0x131315, 0x171323, 0x0d1b25, 0x000000];
+pub const THEMES: [&str; 8] = [
+    "Carbon", "Phantom", "Ice", "OLED", "Synth", "Aurora", "Dune", "Rose",
+];
+pub const ACCENTS: [u32; 8] = [
+    0xff4035, 0xb18aff, 0x68dafa, 0xf5f5f5, 0xff5bd0, 0x3fe0a0, 0xffa550, 0xff7596,
+];
+pub const BARS: [u32; 8] = [
+    0x131315, 0x171323, 0x0d1b25, 0x000000, 0x190f24, 0x0b1815, 0x1a1410, 0x1e1117,
+];
+pub const LAST: usize = THEMES.len() - 1;
+/// Fila de la dirección, pestaña activa, pestaña fijada y tarjetas de los paneles.
+pub const NAV: [u32; 8] = [
+    0x19191c, 0x211933, 0x122839, 0x070707, 0x231532, 0x10221d, 0x251c15, 0x291820,
+];
+pub const ACTIVE: [u32; 8] = [
+    0x262528, 0x2a2042, 0x193243, 0x232323, 0x35204b, 0x1a372d, 0x3a2b1f, 0x402532,
+];
+pub const PIN: [u32; 8] = [
+    0x1e1e21, 0x211933, 0x132938, 0x121212, 0x261737, 0x12261f, 0x291f17, 0x2d1a23,
+];
+pub const TILE: [u32; 8] = [
+    0x27272c, 0x29233f, 0x1a3244, 0x19191b, 0x301e43, 0x183128, 0x34271d, 0x38212c,
+];
+/// Fondo generado que acompaña a cada tema nuevo.
+pub const VIEW: [Option<usize>; 8] = [None, None, None, None, Some(2), Some(1), Some(3), Some(4)];
 pub struct Picture(
     pub *mut GpImage,
     #[allow(dead_code)] Option<IStream>,
@@ -38,6 +60,27 @@ impl Picture {
         let bytes = fs::read(path).ok()?;
         Self::stream(windows::Win32::UI::Shell::SHCreateMemStream(Some(&bytes))?)
     }
+    /// Copia de unos píxeles 0xRRGGBB.
+    pub unsafe fn pixels(p: &[u32], w: i32, h: i32) -> Option<Rc<Self>> {
+        let mut bmp = null_mut();
+        if GdipCreateBitmapFromScan0(w, h, 0, RGB32, null_mut(), &mut bmp) != 0 {
+            return None;
+        }
+        let mut data = BitmapData {
+            Width: w as u32,
+            Height: h as u32,
+            Stride: w * 4,
+            PixelFormat: RGB32,
+            Scan0: p.as_ptr() as _,
+            Reserved: 0,
+        };
+        let area = Rect { X: 0, Y: 0, Width: w, Height: h };
+        let mode = (ImageLockModeWrite | ImageLockModeUserInputBuf) as u32;
+        if GdipBitmapLockBits(bmp, &area, mode, RGB32, &mut data) == 0 {
+            GdipBitmapUnlockBits(bmp, &mut data);
+        }
+        Some(Rc::new(Self(bmp.cast(), None, false)))
+    }
     pub unsafe fn save(&self, path: &std::path::Path) {
         // Codificador PNG de GDI+.
         let png = windows_sys::core::GUID::from_u128(0x557cf406_1a04_11d3_9a73_0000f81ef32e);
@@ -54,6 +97,82 @@ impl Picture {
             GdipDeleteGraphics(g);
         }
     }
+}
+/// 32 bits sin transparencia.
+pub const RGB32: i32 = 0x0002_2009;
+/// Rellena un rectángulo redondeado con una imagen ampliada a `area`, un tinte y un filo (ARGB).
+pub unsafe fn paper(dc: HDC, r: RECT, radius: f32, pic: &Picture, area: RECT, tint: u32, edge: u32) {
+    let (mut g, mut t, mut path) = (null_mut(), null_mut(), null_mut());
+    if GdipCreateFromHDC(dc, &mut g) != 0 {
+        return;
+    }
+    let (mut iw, mut ih) = (0, 0);
+    GdipGetImageWidth(pic.0, &mut iw);
+    GdipGetImageHeight(pic.0, &mut ih);
+    GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+    GdipSetInterpolationMode(g, InterpolationModeBilinear);
+    GdipSetPixelOffsetMode(g, PixelOffsetModeHalf);
+    let (x, y) = (r.left as f32, r.top as f32);
+    let (w, h) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
+    if w > 0. && h > 0. && iw > 0 && ih > 0 && GdipCreateTexture(pic.0, WrapModeTileFlipXY, &mut t) == 0 {
+        GdipTranslateTextureTransform(t, area.left as f32, area.top as f32, MatrixOrderPrepend);
+        let (sx, sy) = ((area.right - area.left) as f32, (area.bottom - area.top) as f32);
+        GdipScaleTextureTransform(t, sx / iw as f32, sy / ih as f32, MatrixOrderPrepend);
+        GdipCreatePath(FillModeWinding, &mut path);
+        outline(path, x, y, w, h, radius);
+        GdipFillPath(g, t.cast(), path);
+        let mut brush = null_mut();
+        if tint != 0 && GdipCreateSolidFill(tint, &mut brush) == 0 {
+            GdipFillPath(g, brush.cast(), path);
+            GdipDeleteBrush(brush.cast());
+        }
+        GdipDeletePath(path);
+        let mut pen = null_mut();
+        if edge != 0 && GdipCreatePen1(edge, 1., UnitPixel, &mut pen) == 0 {
+            GdipCreatePath(FillModeWinding, &mut path);
+            outline(path, x + 0.5, y + 0.5, w - 1., h - 1., radius - 0.5);
+            GdipDrawPath(g, pen, path);
+            GdipDeletePath(path);
+            GdipDeletePen(pen);
+        }
+        GdipDeleteBrush(t.cast());
+    }
+    GdipDeleteGraphics(g);
+}
+unsafe fn outline(path: *mut GpPath, x: f32, y: f32, w: f32, h: f32, radius: f32) {
+    if radius <= 0. {
+        GdipAddPathRectangle(path, x, y, w, h);
+        return;
+    }
+    let d = (radius * 2.).min(w).min(h);
+    GdipAddPathArc(path, x, y, d, d, 180., 90.);
+    GdipAddPathArc(path, x + w - d, y, d, d, 270., 90.);
+    GdipAddPathArc(path, x + w - d, y + h - d, d, d, 0., 90.);
+    GdipAddPathArc(path, x, y + h - d, d, d, 90., 90.);
+    GdipClosePathFigure(path);
+}
+pub fn soften(p: &[u32], w: i32, h: i32) -> Vec<u32> {
+    let mut out = Vec::with_capacity(p.len());
+    for y in 0..h {
+        for x in 0..w {
+            let mut sum = [0u32; 3];
+            for dy in -1..=1 {
+                for dx in -1..=1 {
+                    let (i, j) = ((x + dx).clamp(0, w - 1), (y + dy).clamp(0, h - 1));
+                    let c = p[(j * w + i) as usize];
+                    for (k, s) in sum.iter_mut().zip([16, 8, 0]) {
+                        *k += c >> s & 255;
+                    }
+                }
+            }
+            out.push(sum[0] / 9 << 16 | sum[1] / 9 << 8 | sum[2] / 9);
+        }
+    }
+    out
+}
+#[test]
+fn blur_keeps_flat_areas() {
+    assert_eq!(soften(&[0x204060; 12], 4, 3), vec![0x204060; 12]);
 }
 /// Luminosidad media de los píxeles visibles, con una muestra de 16 × 16 al recibir el icono.
 unsafe fn dark(pic: *mut GpImage) -> bool {
@@ -95,6 +214,12 @@ pub unsafe fn corners(hwnd: HWND) {
     ] {
         DwmSetWindowAttribute(hwnd, key as u32, &value as *const u32 as _, 4);
     }
+}
+/// A pantalla completa la ventana llega a las esquinas del monitor.
+pub unsafe fn square(hwnd: HWND, on: bool) {
+    use windows_sys::Win32::Graphics::Dwm::*;
+    let v = if on { DWMWCP_DONOTROUND } else { DWMWCP_ROUND };
+    DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE as u32, &v as *const _ as _, 4);
 }
 /// Rectángulo redondeado con bordes suavizados.
 pub unsafe fn round(dc: HDC, r: RECT, radius: f32, color: u32, edge: Option<u32>) {
@@ -170,18 +295,6 @@ unsafe fn gradient(r: RECT, top: u32, bottom: u32) -> *mut GpLineGradient {
         &mut b,
     );
     b
-}
-/// Oscurece los bordes superior e inferior del fondo para que la hora y los botones se lean.
-pub unsafe fn shade(g: *mut GpGraphics, w: i32, h: i32) {
-    let deep = (h / 4).min(180);
-    for (r, a, b) in [
-        (rect(0, 0, w, deep), 0x66000000, 0),
-        (rect(0, h - deep, w, deep), 0, 0x77000000),
-    ] {
-        let brush = gradient(r, a, b);
-        GdipFillRectangleI(g, brush.cast(), r.left, r.top, w, deep);
-        GdipDeleteBrush(brush.cast());
-    }
 }
 /// Mezcla dos colores. `n` va de 0 (solo `a`) a 100 (solo `b`).
 pub fn mix(a: u32, b: u32, n: u32) -> u32 {
@@ -313,6 +426,100 @@ pub unsafe fn curves(dc: HDC, w: i32, h: i32) {
     }
     SelectObject(dc, old);
     DeleteObject(pen);
+}
+unsafe fn block(g: *mut GpGraphics, argb: u32, x: f32, y: f32, w: f32, h: f32, r: f32) {
+    let (mut path, mut brush) = (null_mut(), null_mut());
+    if GdipCreateSolidFill(argb, &mut brush) == 0 {
+        GdipCreatePath(FillModeWinding, &mut path);
+        outline(path, x, y, w, h, r);
+        GdipFillPath(g, brush.cast(), path);
+        GdipDeletePath(path);
+        GdipDeleteBrush(brush.cast());
+    }
+}
+/// Mando del modo Gaming. Encendido toma el color del tema y un halo.
+pub unsafe fn pad(dc: HDC, cx: f32, cy: f32, color: u32, base: u32, on: bool) {
+    let mut g = null_mut();
+    if GdipCreateFromHDC(dc, &mut g) != 0 {
+        return;
+    }
+    GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+    GdipSetPixelOffsetMode(g, PixelOffsetModeHalf);
+    let block = |argb, x, y, w, h, r| block(g, argb, cx + x, cy + y, w, h, r);
+    let solid = |c| 0xff000000 | c;
+    let shell = solid(if on { color } else { mix(color, 0xffffff, 62) });
+    let mark = solid(if on && luma(color) > 130 || !on { base } else { 0xffffff });
+    if on {
+        block(0x30000000 | color, -13., -8.5, 26., 18., 8.);
+    }
+    // Gatillos, cuerpo y dos empuñaduras.
+    block(shell, -7.5, -6.5, 5., 3., 1.5);
+    block(shell, 2.5, -6.5, 5., 3., 1.5);
+    block(shell, -10., -5., 20., 9., 4.5);
+    block(shell, -10., -2.5, 6.5, 9., 3.);
+    block(shell, 3.5, -2.5, 6.5, 9., 3.);
+    // Cruceta y botones.
+    block(mark, -7.5, -1.5, 5., 1.6, 0.3);
+    block(mark, -5.8, -3.2, 1.6, 5., 0.3);
+    let key = if on { mark } else { solid(color) };
+    for (x, y) in [(4.1, -3.4), (6., -1.6), (2.2, -1.6), (4.1, 0.2)] {
+        block(key, x, y, 1.9, 1.9, 0.95);
+    }
+    GdipDeleteGraphics(g);
+}
+/// Medidor circular con un módulo de memoria o un procesador dibujado dentro.
+pub unsafe fn gauge(dc: HDC, cx: f32, cy: f32, level: f32, color: u32, base: u32, chip: bool) {
+    let mut g = null_mut();
+    if GdipCreateFromHDC(dc, &mut g) != 0 {
+        return;
+    }
+    GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+    GdipSetPixelOffsetMode(g, PixelOffsetModeHalf);
+    // Arco de 270°, abierto por abajo: pista, halo, avance y punta clara.
+    let arc = |argb: u32, width: f32, from: f32, sweep: f32| {
+        let mut pen = null_mut();
+        if GdipCreatePen1(argb, width, UnitPixel, &mut pen) == 0 {
+            GdipSetPenLineCap197819(pen, LineCapRound, LineCapRound, 0);
+            GdipDrawArc(g, pen, cx - 13., cy - 13., 26., 26., from, sweep);
+            GdipDeletePen(pen);
+        }
+    };
+    let turn = 270. * level.clamp(0.03, 1.);
+    arc(0xff000000 | mix(base, 0xffffff, 15), 2.6, 135., 270.);
+    arc(0x38000000 | color, 6., 135., turn);
+    let parts = (turn / 9.).ceil().max(1.);
+    for n in 0..parts as i32 {
+        let t = n as f32 / parts;
+        let tone = mix(mix(color, base, 45), mix(color, 0xffffff, 28), (t * 100.) as u32);
+        arc(0xff000000 | tone, 2.8, 135. + turn * t, turn / parts);
+    }
+    let block = |argb, x, y, w, h, r| block(g, argb, cx + x, cy + y, w, h, r);
+    let body = 0xff000000 | mix(color, 0xffffff, 62);
+    let hole = 0xff000000 | base;
+    let core = 0xff000000 | color;
+    if chip {
+        // Patillas en los cuatro lados, encapsulado y núcleo encendido.
+        for n in [-3f32, 0., 3.] {
+            block(body, n - 0.5, -7., 1., 14., 0.);
+            block(body, -7., n - 0.5, 14., 1., 0.);
+        }
+        block(hole, -5.5, -5.5, 11., 11., 2.);
+        block(body, -5., -5., 10., 10., 2.);
+        block(hole, -3.5, -3.5, 7., 7., 1.);
+        block(core, -2., -2., 4., 4., 1.);
+    } else {
+        // Módulo con cuatro chips, contactos y la muesca que lo encaja.
+        block(body, -8., -5., 16., 8., 1.5);
+        for n in 0..4 {
+            block(if n % 3 == 0 { hole } else { core }, -6.5 + n as f32 * 3.5, -3., 2.5, 4., 0.5);
+        }
+        for n in 0..7 {
+            if n != 3 {
+                block(body, -7. + n as f32 * 2.1, 4., 1.2, 2., 0.);
+            }
+        }
+    }
+    GdipDeleteGraphics(g);
 }
 pub unsafe fn graph(dc: HDC, r: RECT, values: &[(f64, usize)], ram: bool, color: u32) {
     let points: Vec<f64> = values
@@ -552,7 +759,7 @@ impl App {
         let width = s.width - w - 32;
         let white = 0xf5f5fa;
         let soft = 0xbcbcc8;
-        let tile = [0x27272c, 0x29233f, 0x1a3244, 0x19191b][s.theme];
+        let tile = TILE[s.theme];
         s.add(
             rect(w, BAR, s.width - w, h - BAR),
             "",
@@ -561,6 +768,7 @@ impl App {
             BARS[s.theme].max(1),
             NoneOp,
         );
+        s.look(|l| l.glass = true);
         let custom = self.panel == 2;
         let settings = self.panel == 3;
         s.add(
@@ -593,52 +801,89 @@ impl App {
     }
     fn custom_rows(&self, s: &mut Scene, x: i32, width: i32, h: i32, tile: u32) {
         let white = 0xf5f5fa;
-        let tall = if h < 660 { 46 } else { 68 };
-        let mut y = BAR + 58;
-        for (i, name) in THEMES.iter().enumerate() {
-            s.add(
-                rect(
-                    x + (i as i32 % 2) * (width / 2 + 4),
-                    y + (tall + 8) * (i as i32 / 2),
-                    width / 2 - 4,
-                    tall,
-                ),
-                *name,
-                -15,
-                white,
-                BARS[i].max(1),
-                Set("theme", i),
-            );
-            s.look(|l| l.theme = Some((i, i == s_theme(self))));
-        }
-        y += 2 * (tall + 8) + 4;
-        // Color de acento: siete tonos y un selector libre.
-        let step = width / 8;
         let now = s.color;
-        for (n, c) in PALETTE.iter().enumerate() {
-            s.add(rect(x + n as i32 * step, y, step, 32), "", 14, *c, 0, Set("accent", *c as usize));
-            s.look(|l| l.dot = Some((*c, *c == now)));
+        let step = width / 4;
+        // Todo lo que sobresale por arriba o por abajo espera a la rueda del ratón.
+        const ALL: i32 = 26 + 2 * 72 + 6 + 40 + 26 + 2 * 66 + 8 + 5 * 37;
+        let (top, room) = (BAR + 54, h - BAR - 64);
+        let most = ((ALL - room).max(0) as usize).div_ceil(37);
+        let first = self.scroll.get().min(most);
+        self.scroll.set(first);
+        let mut y = top - first as i32 * 37;
+        let seen = |r: &RECT| r.top >= top - 2 && r.bottom <= top + room + 4;
+        let title = |s: &mut Scene, y: i32, text: &str| {
+            let r = rect(x, y, width, 24);
+            if seen(&r) {
+                s.add(r, text, -14, now, 0, NoneOp);
+                s.look(|l| l.left = true);
+            }
+        };
+        title(s, y, "Tema");
+        y += 26;
+        for (i, name) in THEMES.iter().enumerate() {
+            let r = rect(x + i as i32 % 4 * step + 2, y + i as i32 / 4 * 72, step - 4, 68);
+            if seen(&r) {
+                let pic = unsafe { s.thumb(VIEW[i].map_or(i, |v| v + scene::FIRST), ACCENTS[i]) };
+                s.add(r, *name, 12, white, 0, Set("theme", i));
+                s.look(|l| l.thumb = Some((pic, i == s_theme(self), ACCENTS[i])));
+            }
         }
-        s.add(rect(x + 7 * step, y, step, 32), "\u{e710}", 14, white, 0, Accent);
+        y += 2 * 72 + 6;
+        // Color de acento: siete tonos y un selector libre.
+        let dot = width / 8;
+        if seen(&rect(x, y, width, 32)) {
+            for (n, c) in PALETTE.iter().enumerate() {
+                s.add(rect(x + n as i32 * dot, y, dot, 32), "", 14, *c, 0, Set("accent", *c as usize));
+                s.look(|l| l.dot = Some((*c, *c == now)));
+            }
+            s.add(rect(x + 7 * dot, y, dot, 32), "\u{e710}", 14, white, 0, Accent);
+        }
         y += 40;
+        title(s, y, "Fondo");
+        y += 26;
+        let wall = self.num("wall");
+        for i in 0..=scene::NAMES.len() {
+            let r = rect(x + i as i32 % 4 * step + 2, y + i as i32 / 4 * 66, step - 4, 62);
+            if !seen(&r) {
+                continue;
+            }
+            let theme = s.theme;
+            let (kind, name, value) = match i {
+                0 => (VIEW[theme].map_or(theme, |v| v + scene::FIRST), "Del tema", 0),
+                n => (scene::FIRST + n - 1, scene::NAMES[n - 1], scene::FIRST + n - 1),
+            };
+            let pic = unsafe { s.thumb(kind, now) };
+            s.add(r, name, 12, white, 0, Set("wall", value));
+            s.look(|l| l.thumb = Some((pic, wall == value, now)));
+        }
+        y += 2 * 66 + 8;
         let flip = |k: &'static str| Some(settings::Side::Switch(self.on(k) == (k == "meter")));
         let open = || Some(settings::Side::Value("\u{203a}".into()));
         let rows = vec![
             ("Elegir imagen…", "\u{eb9f}", open(), Choose),
-            ("Usar fondo del tema", "\u{e790}", open(), Set("wall", 0)),
             ("Reloj y fecha", "\u{e823}", flip("no_clock"), Toggle("no_clock")),
             ("Sugerencias locales", "\u{e721}", flip("no_suggest"), Toggle("no_suggest")),
             ("Mostrar consumo", "\u{e9d9}", flip("meter"), Toggle("meter")),
             ("Más ajustes", "\u{e713}", open(), Settings),
         ];
         let count = rows.len();
+        let row = |n: usize| rect(x, y + n as i32 * 37, width, 37);
         for (n, (name, icon, side, action)) in rows.into_iter().enumerate() {
+            if !seen(&row(n)) {
+                continue;
+            }
             s.rows.insert(s.labels.len(), side);
-            s.add(rect(x, y + n as i32 * 37, width, 37), name, 14, white, tile, action);
+            s.add(row(n), name, 14, white, tile, action);
             s.look(|l| {
                 l.icon = icon;
-                l.joined = Some((n == 0, n + 1 == count));
+                let begins = n == 0 || !seen(&row(n - 1));
+                l.joined = Some((begins, n + 1 == count || !seen(&row(n + 1))));
             });
+        }
+        if most > 0 {
+            let size = (room * room / ALL).max(40);
+            let at = top + (room - size) * first as i32 / most as i32;
+            s.add(rect(x + width + 6, at, 4, size), "", 13, 0, 0x62626c, NoneOp);
         }
     }
     fn performance_rows(&self, s: &mut Scene, x: i32, width: i32, h: i32, accent: u32, tile: u32) {
@@ -736,7 +981,7 @@ impl App {
     }
 }
 fn s_theme(app: &App) -> usize {
-    app.num("theme").min(3)
+    app.num("theme").min(THEMES.len() - 1)
 }
 /// Tonos de acento de un clic.
 pub const PALETTE: [u32; 7] = [

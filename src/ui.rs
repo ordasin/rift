@@ -52,6 +52,8 @@ fn tip(a: &Action) -> Option<&'static str> {
         Suspend => "Pausar pestañas inactivas",
         Vault => "Guardar o abrir grupos de pestañas",
         Submit => "Buscar o navegar",
+        ZoomMenu => "Tamaño de la página",
+        GroupFold(_) => "Plegar o desplegar el grupo",
         DownCancel(_) => "Cancelar la descarga",
         DownFolder(_) => "Mostrar en la carpeta",
         Panel(1) => "Rendimiento",
@@ -62,6 +64,10 @@ fn tip(a: &Action) -> Option<&'static str> {
 }
 /// El ratón lleva un momento quieto sobre un botón de la barra.
 unsafe fn show_tip(hwnd: HWND) {
+    if let Some(n) = over_tab() {
+        queue(Peek(n));
+        return;
+    }
     let found = HOT.with(Cell::get).and_then(|i| {
         SCENE.with_borrow(|s| {
             let l = s.labels.get(i)?;
@@ -86,6 +92,114 @@ unsafe fn show_tip(hwnd: HWND) {
         pop::tip(hwnd, p.x, p.y, &text);
     }
 }
+/// Pestaña de la barra que señala el ratón.
+pub fn over_tab() -> Option<usize> {
+    let i = HOT.with(Cell::get)?;
+    SCENE.with_borrow(|s| tab_at(s.labels.get(i)?))
+}
+fn tab_at(l: &Label) -> Option<usize> {
+    if let (Select(n), 4) = (&l.5, l.0.top) { Some(*n) } else { None }
+}
+#[derive(Clone, Copy)]
+struct Press {
+    n: usize,
+    /// Dónde se pulsó y dónde estaba la pestaña.
+    x: i32,
+    left: i32,
+    live: bool,
+    /// Se ha pedido un cambio de orden que aún no se ha dibujado.
+    wait: bool,
+}
+thread_local! {static PRESS: Cell<Option<Press>> = const { Cell::new(None) };}
+pub fn dragging() -> bool {
+    PRESS.get().is_some_and(|p| p.live)
+}
+/// La pestaña arrastrada ya está en su nuevo sitio.
+pub unsafe fn dropped(n: usize) {
+    if let Some(p) = PRESS.get().filter(|p| p.live) {
+        PRESS.set(Some(Press { n, wait: false, ..p }));
+        anim::regrip(n);
+    }
+}
+/// Mueve la pestaña con el ratón y cambia el orden al pasar sobre otra.
+unsafe fn drag(hwnd: HWND, x: i32) -> bool {
+    let Some(mut p) = PRESS.get() else { return false };
+    let next = SCENE.with_borrow(|s| {
+        let all: Vec<(RECT, usize)> = s.labels.iter().filter_map(|l| Some((l.0, tab_at(l)?))).collect();
+        let (r, _) = *all.iter().find(|t| t.1 == p.n)?;
+        if !p.live && ((x - p.x).abs() < 7 || all.len() < 2) {
+            return None;
+        }
+        p.live = true;
+        let wide = r.right - r.left;
+        let alike = |t: &&(RECT, usize)| (t.0.right - t.0.left < 50) == (wide < 50);
+        let fold = |l: &Label| matches!(l.5, GroupFold(_));
+        let chips = || s.labels.iter().filter(|l| wide > 50 && fold(l));
+        let low = all.iter().filter(alike).map(|t| t.0.left).chain(chips().map(|l| l.0.left)).min()?;
+        let high = all.iter().filter(alike).map(|t| t.0.right).chain(chips().map(|l| l.0.right)).max()?;
+        let left = (p.left + x - p.x).clamp(low, (high - wide).max(low));
+        anim::carry(p.n, left - r.left);
+        let mid = left + wide / 2;
+        let inside = |r: &RECT| (r.left..r.right).contains(&mid);
+        let mut to = all.iter().filter(alike).find(|t| inside(&t.0)).map(|t| t.1);
+        // Un grupo plegado se salta entero.
+        for l in chips() {
+            let GroupFold(m) = l.5 else { continue };
+            if all.iter().any(|t| t.1 == m) {
+                continue;
+            }
+            // La etiqueta es estrecha: cuenta el borde de la pestaña, no su centro.
+            let half = (l.0.left + l.0.right) / 2;
+            if p.n > m && left < half {
+                to = Some(m);
+                break;
+            }
+            if p.n < m && left + wide > half {
+                // Justo antes de la siguiente a la vista o al final de todo.
+                let next = all.iter().map(|t| t.1).filter(|n| *n > m).min();
+                to = Some(next.map_or(usize::MAX, |n| n - 1));
+            }
+        }
+        // En el borde de su grupo, seguir tirando la saca de él.
+        let over = p.left + x - p.x > high - wide + 50;
+        let own = chips().any(|l| p.left + x - p.x < l.0.left - 8 && matches!(l.5, GroupFold(m) if m == p.n));
+        if to.is_none_or(|t| t == p.n) && wide > 50 && (over || own) {
+            return Some(Some(p.n));
+        }
+        Some(to.filter(|t| *t != p.n))
+    });
+    let Some(to) = next else { return p.live };
+    if let Some(to) = to.filter(|_| !p.wait) {
+        p.wait = true;
+        queue(TabMove(p.n, to));
+    }
+    PRESS.set(Some(p));
+    DOWN.with(|v| v.set(None));
+    pop::hide(pop::TIP);
+    pop::hide(pop::CARD);
+    InvalidateRect(hwnd, &SCENE.with_borrow(|s| rect(0, 0, s.width, 44)), 0);
+    true
+}
+unsafe fn let_go(hwnd: HWND) -> bool {
+    let live = PRESS.take().is_some_and(|p| p.live);
+    if live {
+        anim::release(hwnd);
+    }
+    live
+}
+/// Ancho de un texto con la letra de la ventana.
+pub unsafe fn measure(s: &str, size: i32) -> i32 {
+    let f = font(size);
+    let dc = GetDC(null_mut());
+    let old = SelectObject(dc, f);
+    let w: Vec<u16> = s.encode_utf16().collect();
+    let mut out = SIZE { cx: 0, cy: 0 };
+    GetTextExtentPoint32W(dc, w.as_ptr(), w.len() as i32, &mut out);
+    SelectObject(dc, old);
+    ReleaseDC(null_mut(), dc);
+    DeleteObject(f);
+    out.cx
+}
 unsafe fn hover(hwnd: HWND, next: Option<usize>) {
     let prev = HOT.with(|v| v.replace(next));
     if prev == next {
@@ -98,6 +212,16 @@ unsafe fn hover(hwnd: HWND, next: Option<usize>) {
             }
         }
         pop::hide(pop::TIP);
+        // De una pestaña a otra, la vista previa cambia sin esperar.
+        match next.and_then(|i| s.labels.get(i)).and_then(tab_at) {
+            Some(n) => {
+                queue(Snap);
+                if pop::shown(pop::CARD) {
+                    queue(Peek(n));
+                }
+            }
+            None => pop::hide(pop::CARD),
+        }
         anim::hover(hwnd, next);
         // Quien pasa por un acceso o una pestaña dormida va a necesitar el motor web.
         if next.and_then(|i| s.labels.get(i)).is_some_and(|l| matches!(l.5, Go(_) | Select(_))) {
@@ -112,6 +236,9 @@ unsafe fn hover(hwnd: HWND, next: Option<usize>) {
 }
 pub const BAR: i32 = 96;
 const ARRIVED: u32 = WM_APP + 79;
+/// Llega la imagen reducida de una pestaña: cuál, tamaño y píxeles.
+pub const SHOT: u32 = WM_APP + 81;
+pub type Shot = (usize, i32, i32, Vec<u32>);
 /// Aspecto añadido a una etiqueta. Lo que no se indica se dibuja como siempre.
 #[derive(Default)]
 pub struct Look {
@@ -128,6 +255,8 @@ pub struct Look {
     pub banner: bool,
     pub icon: &'static str,
     pub pic: Option<Rc<design::Picture>>,
+    /// Lado de esa imagen, si no es el normal.
+    pub big: i32,
     /// Fila de una tarjeta: si es la primera y si es la última.
     pub joined: Option<(bool, bool)>,
     /// Muestra de color y si es la elegida.
@@ -554,7 +683,8 @@ impl Scene {
     }
     /// La marca viaja de una pestaña a otra.
     pub unsafe fn draw_mark(&self, dc: HDC) {
-        if let Some(x) = anim::mark() {
+        let by = self.tabs.iter().find(|t| t.1 .2).map_or(0, |t| anim::shift(*t.0));
+        if let Some(x) = anim::mark().map(|x| x + by) {
             let small = self.labels.iter().any(|l| matches!(l.5, Select(n) if l.0.top == 4 && l.0.right - l.0.left < 50 && self.tabs.get(&n).is_some_and(|t| t.2)));
             let w = if small { 14 } else { 26 };
             design::round(dc, rect(x - w / 2, 36, w, 3), 1.5, self.color, None);
@@ -716,7 +846,15 @@ impl Scene {
         let icon_font = glyphs(17);
         let plain = Look::default();
         let labels: &[Label] = if ground == anim::Ground::Bare { &[] } else { &self.labels };
-        for (i, (r, label, size, fg, base, action)) in labels.iter().enumerate() {
+        // La pestaña que se arrastra va encima de las demás.
+        let grip = anim::grip();
+        let top = |l: &Label| grip.is_some() && l.0.top < 44 && matches!(&l.5, Select(n) | Close(n) if Some(*n) == grip);
+        let below = labels.iter().enumerate().filter(|l| !top(l.1));
+        for (i, (r, label, size, fg, base, action)) in below.chain(labels.iter().enumerate().filter(|l| top(l.1))) {
+            let by = if let (Select(n) | Close(n), true) = (action, r.top < 44) { anim::shift(*n) } else { 0 };
+            let r = &rect(r.left + by, r.top, r.right - r.left, r.bottom - r.top);
+            let lifted = grip.is_some() && matches!(action, Select(n) if r.top == 4 && Some(*n) == grip);
+            let base = &if lifted && *base == 0 { design::PIN[self.theme] } else { *base };
             if r.left >= clip.right
                 || r.right <= clip.left
                 || r.top >= clip.bottom
@@ -940,7 +1078,8 @@ impl Scene {
                 area.left += 5;
             }
             if let Some(pic) = look.pic.as_ref().filter(|_| !shortcut) {
-                pic.draw(dc, r.left + 11, (r.top + r.bottom) / 2 - 8, 16);
+                let side = if look.big > 0 { look.big } else { 16 };
+                pic.draw(dc, r.left + 11, (r.top + r.bottom - side) / 2, side);
                 area.left += 26;
             } else if !look.icon.is_empty() {
                 SelectObject(dc, icon_font);
@@ -1081,7 +1220,7 @@ pub unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
         }
  WM_ACTIVATE if wp & 0xffff == 0 => {
             // Al pasar a otra aplicación no queda nada de RIFT por delante.
-            for kind in [pop::LIST, pop::TOAST, pop::TIP] {
+            for kind in [pop::LIST, pop::TOAST, pop::TIP, pop::CARD] {
                 pop::hide(kind);
             }
             queue(Unlist);
@@ -1133,7 +1272,7 @@ pub unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             0
         }
         WM_ENTERSIZEMOVE | WM_EXITSIZEMOVE => {
-            for kind in [pop::LIST, pop::TOAST, pop::TIP] {
+            for kind in [pop::LIST, pop::TOAST, pop::TIP, pop::CARD] {
                 pop::hide(kind);
             }
             queue(Unlist);
@@ -1150,6 +1289,9 @@ pub unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 SCENE.with_borrow(|s| {
                     if let Some(n) = s.looks.get(&i).and_then(|l| l.site) {
                         queue(SiteMenu(n));
+                    }
+                    if let GroupFold(n) = s.labels[i].5 {
+                        queue(GroupMenu(n));
                     }
                     if matches!(s.labels[i].5, New) {
                         queue(NewMenu);
@@ -1176,6 +1318,9 @@ pub unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
         }
         WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP => {
             let index = hit(lp as i16 as i32, (lp >> 16) as i16 as i32);
+            if msg == WM_MOUSEMOVE && drag(hwnd, lp as i16 as i32) {
+                return 0;
+            }
             hover(hwnd, index);
             if index.is_some() {
                 SetCursor(LoadCursorW(null_mut(), IDC_HAND));
@@ -1184,15 +1329,20 @@ TrackMouseEvent(&mut track);
             }
             if msg != WM_MOUSEMOVE {
                 pop::hide(pop::TIP);
+                pop::hide(pop::CARD);
             }
             if msg == WM_LBUTTONDOWN && index.is_some() {
+                let x = lp as i16 as i32;
+                let tab = SCENE.with_borrow(|s| index.and_then(|i| Some((tab_at(&s.labels[i])?, s.labels[i].0.left))));
+                PRESS.set(tab.map(|(n, left)| Press { n, x, left, live: false, wait: false }));
                 DOWN.with(|v| v.set(index));
                 SetCapture(hwnd);
             }
             if msg == WM_LBUTTONUP {
                 let down = DOWN.with(|v| v.take());
+                let moved = let_go(hwnd);
                 ReleaseCapture();
-                if down == index {
+                if down == index && !moved {
                     if let Some(i) = index {
                         SCENE.with_borrow(|s| queue(s.labels[i].5.clone()));
                     }
@@ -1211,6 +1361,7 @@ TrackMouseEvent(&mut track);
         0x02A1 /* WM_MOUSEHOVER */ => {show_tip(hwnd);0}
         0x02A3 /* WM_MOUSELEAVE */ => {hover(hwnd,None);0}
         WM_CAPTURECHANGED => {
+            let_go(hwnd);
             DOWN.with(|v| v.set(None));
             0
         }
@@ -1223,8 +1374,37 @@ TrackMouseEvent(&mut track);
             arrived(hwnd, *Box::from_raw(lp as *mut scene::Done));
             0
         }
+        SHOT => {
+            let (id, w, h, p) = *Box::from_raw(lp as *mut Shot);
+            if let Some(pic) = design::Picture::pixels(&p, w, h) {
+                queue(Action::Shot(id, pic));
+            }
+            0
+        }
         anim::FRAME => {
             anim::tick(hwnd);
+            0
+        }
+        // Solo en la variante de prueba: elige lo que ofrecen los menús, que no se pueden pulsar desde fuera.
+        #[cfg(feature = "probe")]
+        0x805A => {
+            queue(match wp {
+                1 => ZoomTo(lp as usize),
+                2 => Zoom(lp as i32),
+                3 => GroupNew(lp as usize),
+                4 => GroupAdd(lp as usize & 0xff, lp as usize >> 8),
+                5 => GroupOut(lp as usize),
+                6 => GroupTint(lp as usize & 0xff, lp as usize >> 8),
+                7 => GroupFree(lp as usize),
+                8 => GroupClose(lp as usize),
+                9 => GroupMenu(lp as usize),
+                10 => TabMenu(lp as usize),
+                11 => Peek(lp as usize),
+                12 => Snap,
+                13 => Select(lp as usize),
+                14 => Open(format!("http://localhost:{lp}/hola")),
+                _ => NoneOp,
+            });
             0
         }
         WM_TIMER if wp == 78 => {

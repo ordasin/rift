@@ -4,7 +4,7 @@
 
 RIFT es un navegador experimental escrito en Rust para quienes quieren consultar una guía, mantener música de fondo o tener varias pestañas abiertas mientras juegan. Su función principal es **suspender las páginas ocultas y dejar que el usuario elija cuáles deben seguir activas**.
 
-[Descargar RIFT 0.8.7 para Windows x64](https://github.com/ordasin/rift/releases/download/v0.8.7/RIFT-0.8.7.exe) · [Notas de la versión](https://github.com/ordasin/rift/releases/tag/v0.8.7) · [Informar de un problema](https://github.com/ordasin/rift/issues)
+[Descargar RIFT 0.9.0 para Windows x64](https://github.com/ordasin/rift/releases/download/v0.9.0/RIFT-0.9.0.exe) · [Notas de la versión](https://github.com/ordasin/rift/releases/tag/v0.9.0) · [Informar de un problema](https://github.com/ordasin/rift/issues)
 
 [Ver las capturas de RIFT](docs/galeria.md) · [Novedades y correcciones](CHANGELOG.md)
 
@@ -51,6 +51,10 @@ RIFT es un navegador experimental escrito en Rust para quienes quieren consultar
 | **RIFT Vault** | Guarda en disco las pestañas abiertas como grupo y las cierra. Al abrir el grupo solo se carga la pestaña seleccionada. | Panel o **⚙** |
 | **RIFT Ghost** | Vuelve translúcida la ventana flotante y deja que los clics la atraviesen. | Ctrl + Alt + G o el botón con forma de ojo |
 | **YouTube Ultra Eco** | Quita animaciones y previsualizaciones, y pide como máximo 720p, o 480p en la ventana flotante. Desactivado de forma predeterminada. | **⚙** |
+| **Grupos de pestañas** | Con nombre y color. Un clic en la etiqueta pliega el grupo; el clic derecho cambia el nombre o el color, lo deshace o lo cierra. | Clic derecho en la pestaña |
+| **Vista previa** | Imagen de la página al dejar el ratón sobre su pestaña. Solo está en memoria y se desactiva en **⚙ → Aspecto**. | Automática |
+| **Contraseñas** | Pregunta antes de guardarlas y las rellena después. Las guarda WebView2, cifradas por Windows. | **⚙ → Privacidad y datos** |
+| **Tamaño de la página** | Cada web recuerda el suyo. | Ctrl + más, Ctrl + menos, Ctrl + 0 o **⚙** |
 | **Pestañas fijadas** | Hasta 8 pestañas compactas al principio de la barra. Se conservan al cerrar RIFT y no se cargan hasta que las eliges. | Clic derecho en la pestaña |
 | **Línea de carga** | Indica que la página se está cargando. Avanza por etapas, no mide un porcentaje exacto. | Bajo la barra de direcciones |
 | **Panel de ajustes** | Reúne las opciones por secciones, con interruptores. Se recorre con la rueda o las flechas. | **⚙** o Ctrl + coma |
@@ -77,7 +81,7 @@ Pulsa **Personalizar** en la esquina inferior derecha de una pestaña nueva. El 
 
 ## Primeros pasos
 
-1. Necesitas Windows x64 y [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). Si ya tienes el runtime, basta con descargar y ejecutar **RIFT-0.8.7.exe**. El binario es experimental y no lleva firma digital, así que Windows puede mostrar un aviso de editor desconocido. Incluye en sus propiedades el autor y la versión.
+1. Necesitas Windows x64 y [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). Si ya tienes el runtime, basta con descargar y ejecutar **RIFT-0.9.0.exe**. El binario es experimental y no lleva firma digital, así que Windows puede mostrar un aviso de editor desconocido. Incluye en sus propiedades el autor y la versión.
 2. Escribe una dirección o una búsqueda. El inicio incluye accesos a Discord, YouTube, Twitch y Steam.
 3. En una pestaña que deba seguir funcionando, pulsa **Proteger**. Es recomendable para llamadas, descargas y formularios importantes.
 4. Activa **Gaming** o abre un juego reconocido. Las pestañas que WebView2 consiga suspender mostrarán **Zz**. Selecciona una para reanudarla.
@@ -86,7 +90,7 @@ Pulsa **Personalizar** en la esquina inferior derecha de una pestaña nueva. El 
 Puedes contrastar el archivo descargado con la huella SHA-256 publicada en las notas de versión mediante PowerShell.
 
 ~~~powershell
-Get-FileHash .\RIFT-0.8.7.exe -Algorithm SHA256
+Get-FileHash .\RIFT-0.9.0.exe -Algorithm SHA256
 ~~~
 
 ## YouTube en una ventana flotante
@@ -163,7 +167,7 @@ RIFT 0.8 conserva la carpeta de 0.2 para mantener los datos de quienes actualice
 
 | Archivo o carpeta | Contenido |
 | --- | --- |
-| state.json | Preferencias, favoritos, historial, pestañas fijadas y grupos de Vault en texto claro. El historial incluye hasta 200 direcciones únicas. |
+| state.json | Preferencias, favoritos, historial, últimas 50 descargas, tamaño de cada web, pestañas fijadas y grupos de Vault en texto claro. El historial incluye hasta 200 direcciones únicas. |
 | session.json | Pestañas abiertas, para recuperarlas tras un cierre inesperado. Se borra al salir con normalidad, salvo que actives la restauración. No se escribe si el historial está desactivado. |
 | Profile | Datos administrados por WebView2, como cookies, caché y sesiones. |
 | juegos.txt | Lista adicional de procesos de juegos. |
@@ -188,8 +192,8 @@ En una comparación local de la versión 0.3 en la portada de YouTube con perfil
 Ejecuta cada variante por separado en una carpeta con permiso de escritura. Cada prueba abre la portada de YouTube con un perfil temporal, registra muestras cada tres segundos y se cierra. La primera fila corresponde al estado previo a la navegación. Los registros se amplían en cada ejecución y los perfiles de prueba quedan en la carpeta temporal de Windows.
 
 ~~~powershell
-Start-Process .\RIFT-0.8.7.exe -ArgumentList '--base' -Wait
-Start-Process .\RIFT-0.8.7.exe -ArgumentList '--bench' -Wait
+Start-Process .\RIFT-0.9.0.exe -ArgumentList '--base' -Wait
+Start-Process .\RIFT-0.9.0.exe -ArgumentList '--bench' -Wait
 Get-Content .\base.log, .\eco.log
 ~~~
 
@@ -217,6 +221,7 @@ RIFT usa el motor de Microsoft Edge WebView2, basado en Chromium. Rust gestiona 
 | [import.rs](src/import.rs) | Favoritos de otros navegadores. |
 | [system.rs](src/system.rs) | Registro como navegador y enlaces de otros programas. |
 | [update.rs](src/update.rs) | Actualización automática y comprobación de la huella. |
+| [tabs.rs](src/tabs.rs) | Barra de pestañas, grupos y vista previa. |
 | [down.rs](src/down.rs) | Seguimiento y panel de descargas. |
 | [block.rs](src/block.rs) | Lista de dominios bloqueados y retirada de huecos. |
 | [engine.rs](src/engine.rs) | Eventos de WebView2, filtro de solicitudes, audio, descargas y suspensión. |

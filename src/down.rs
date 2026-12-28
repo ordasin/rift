@@ -33,6 +33,120 @@ struct Item {
     bye: Option<Instant>,
     /// Intentos anteriores del motor con este mismo archivo.
     past: Vec<ICoreWebView2DownloadOperation>,
+    /// Última medida y velocidad, en bytes por segundo.
+    seen: Option<(Instant, i64)>,
+    rate: f64,
+    /// Sale de una pestaña privada: no se apunta en disco.
+    private: bool,
+    pic: Option<Rc<design::Picture>>,
+}
+impl Default for Item {
+    fn default() -> Self {
+        Item {
+            key: 0,
+            op: None,
+            path: PathBuf::new(),
+            got: 0,
+            total: 0,
+            state: State::Running,
+            full: None,
+            held: false,
+            kept: None,
+            tab: 0,
+            lost: false,
+            trash: false,
+            bye: None,
+            past: vec![],
+            seen: None,
+            rate: 0.,
+            private: false,
+            pic: None,
+        }
+    }
+}
+/// Velocidad suavizada: una pausa corta de la red no la hace saltar.
+fn pace(old: f64, bytes: i64, seconds: f64) -> f64 {
+    let now = bytes.max(0) as f64 / seconds.max(0.001);
+    if old <= 0. { now } else { old * 0.65 + now * 0.35 }
+}
+/// «1,2 MB/s · 4 min». El tiempo solo se enseña si se conoce el tamaño.
+fn speed(rate: f64, left: i64) -> String {
+    if rate < 1. {
+        return String::new();
+    }
+    let mut s = format!("{}/s", size(rate as i64));
+    if left > 0 {
+        let t = (left as f64 / rate).ceil() as i64;
+        s += &match t {
+            0..60 => format!(" · {t} s"),
+            60..3600 => format!(" · {} min", (t + 30) / 60),
+            _ => format!(" · {} h {} min", t / 3600, t % 3600 / 60),
+        };
+    }
+    s
+}
+#[test]
+fn speeds() {
+    assert_eq!(pace(0., 1000, 0.5), 2000.);
+    assert!(pace(2000., 0, 1.) < 2000.);
+    assert_eq!(speed(1048576., 4 << 20), "1,0 MB/s · 4 s");
+    assert_eq!(speed(1048576., 0), "1,0 MB/s");
+    assert_eq!(speed(1024., 1 << 20), "1 KB/s · 17 min");
+    assert_eq!(speed(0., 5), "");
+}
+/// Lista que se guarda en disco. Las que están en curso no pueden continuar otro día.
+pub fn dump() -> Value {
+    ITEMS.with_borrow(|v| {
+        v.iter()
+            .filter(|i| !i.private && matches!(i.state, State::Done | State::Failed))
+            .take(50)
+            .map(|i| json!({"file":i.path,"size":i.got.max(i.total),"ok":i.state == State::Done}))
+            .collect()
+    })
+}
+pub fn load(list: &Value) {
+    let old = list.as_array().into_iter().flatten().filter_map(|v| {
+        let path = v["file"].as_str().filter(|p| !p.is_empty())?.into();
+        let state = if v["ok"].as_bool()? { State::Done } else { State::Failed };
+        let got = v["size"].as_i64().unwrap_or(0).max(0);
+        Some(Item { key: next(), path, got, total: got, state, ..Default::default() })
+    });
+    let old: Vec<_> = old.take(50).collect();
+    ITEMS.with_borrow_mut(|v| v.extend(old));
+}
+#[test]
+fn list_survives() {
+    load(&json!([{"file":"C:/a.zip","size":7,"ok":true},{"file":"C:/b.zip","ok":false},{"file":3},{}]));
+    let saved = dump();
+    assert_eq!(saved.as_array().unwrap().len(), 2);
+    assert_eq!((&saved[0]["file"], &saved[0]["size"], &saved[1]["ok"]), (&json!("C:/a.zip"), &json!(7), &json!(false)));
+    ITEMS.with_borrow_mut(|v| v[0].private = true);
+    assert_eq!(dump().as_array().unwrap().len(), 1);
+    ITEMS.take();
+}
+pub fn hide(tab: usize) {
+    ITEMS.with_borrow_mut(|v| v.iter_mut().filter(|i| i.tab == tab).for_each(|i| i.private = true));
+}
+fn next() -> usize {
+    NEXT.with(|n| {
+        n.set(n.get() + 1);
+        n.get()
+    })
+}
+/// Pide a Windows los iconos que falten. Un programa a medias aún no puede enseñar el suyo.
+pub unsafe fn icons() {
+    let need: Vec<_> = ITEMS.with_borrow(|v| {
+        let need = v.iter().filter(|i| i.pic.is_none());
+        need.map(|i| (i.key, i.path.clone(), i.state == State::Done)).take(24).collect()
+    });
+    for (key, path, done) in need {
+        let pic = design::Picture::shell(&path, done);
+        ITEMS.with_borrow_mut(|v| {
+            if let Some(i) = v.iter_mut().find(|i| i.key == key) {
+                i.pic = pic;
+            }
+        });
+    }
 }
 /// Lo que dice el archivo de una descarga de la que el motor ya no informa.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -172,10 +286,7 @@ pub unsafe fn begin(tab: usize, a: &ICoreWebView2DownloadStartingEventArgs) -> w
     let path = PathBuf::from(take_pwstr(path));
     let mut total = 0;
     let _ = op.TotalBytesToReceive(&mut total);
-    let key = NEXT.with(|n| {
-        n.set(n.get() + 1);
-        n.get()
-    });
+    let key = next();
     let mut token = 0;
     op.add_BytesReceivedChanged(
         &BytesReceivedChangedEventHandler::create(Box::new(move |op, _| {
@@ -224,6 +335,8 @@ pub unsafe fn begin(tab: usize, a: &ICoreWebView2DownloadStartingEventArgs) -> w
                 i.held = false;
                 if state == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED {
                     i.state = State::Done;
+                    // Ya entero, un programa puede enseñar su propio icono.
+                    i.pic = None;
                     // Los archivos que genera la página no informan de su tamaño.
                     i.got = fs::metadata(&i.path).map_or(i.got, |m| m.len() as i64);
                     i.total = i.got;
@@ -257,6 +370,7 @@ pub unsafe fn begin(tab: usize, a: &ICoreWebView2DownloadStartingEventArgs) -> w
         i.past.extend(i.op.replace(op.clone()));
         let was = i.state;
         (i.key, i.got, i.total, i.state, i.full) = (key, 0, total, State::Running, None);
+        (i.seen, i.rate) = (None, 0.);
         Some(was)
     });
     if let Some(was) = again {
@@ -269,7 +383,7 @@ pub unsafe fn begin(tab: usize, a: &ICoreWebView2DownloadStartingEventArgs) -> w
     ITEMS.with_borrow_mut(|v| {
         v.insert(
             0,
-            Item { key, op: Some(op), path, got: 0, total, state: State::Running, full: None, held: false, kept: None, tab, lost: false, trash: false, bye: None, past: vec![] },
+            Item { key, op: Some(op), path, total, tab, ..Default::default() },
         );
         // Las terminadas más antiguas salen de la lista. El archivo no se toca.
         while v.len() > 50 {
@@ -282,6 +396,22 @@ pub unsafe fn begin(tab: usize, a: &ICoreWebView2DownloadStartingEventArgs) -> w
     queue(Download(tab, true));
     queue(Notice(text));
     Ok(())
+}
+impl Item {
+    /// Una medida por segundo. Devuelve si hay algo nuevo que enseñar.
+    fn measure(&mut self) -> bool {
+        let Some((t, was)) = self.seen else {
+            self.seen = Some((Instant::now(), self.got));
+            return false;
+        };
+        let s = t.elapsed().as_secs_f64();
+        if s < 1. {
+            return false;
+        }
+        self.rate = pace(self.rate, self.got - was, s);
+        self.seen = Some((Instant::now(), self.got));
+        true
+    }
 }
 /// Revisa las descargas en curso. Devuelve si queda alguna y las que se acaban de retener.
 pub unsafe fn watch() -> (bool, Vec<usize>) {
@@ -314,8 +444,8 @@ pub unsafe fn watch() -> (bool, Vec<usize>) {
                 let now = disk(&i.path, i.total, &mut i.full);
                 match now {
                     Disk::Writing(got) => {
-                        moved |= got != i.got;
                         i.got = got;
+                        moved |= i.measure();
                         continue;
                     }
                     Disk::Whole(got) => {
@@ -337,6 +467,7 @@ pub unsafe fn watch() -> (bool, Vec<usize>) {
                 let ok = now != Disk::Cut;
                 i.state = if ok { State::Done } else { State::Failed };
                 i.op = None;
+                i.pic = None;
                 i.bye = Some(Instant::now());
                 let text = if ok { "Descarga completada: {}" } else { "La descarga se ha interrumpido: {}" };
                 notes.push(lang::fill(text, &[&name(&i.path)]));
@@ -358,7 +489,8 @@ pub unsafe fn watch() -> (bool, Vec<usize>) {
                 }
                 continue;
             }
-            let Some(op) = &i.op else { continue };
+            let Some(op) = i.op.clone() else { continue };
+            moved |= i.measure();
             let (mut got, mut total) = (0, 0);
             if op.BytesReceived(&mut got).is_err() || op.TotalBytesToReceive(&mut total).is_err() {
                 continue;
@@ -533,38 +665,64 @@ impl App {
         drop(old);
     }
     pub fn down_rows(&self, s: &mut Scene, x: i32, width: i32, h: i32, accent: u32, tile: u32) {
-        const STEP: i32 = 72;
         let (white, soft) = (0xf5f5fa, 0xbcbcc8);
         let top = BAR + 58;
         ITEMS.with_borrow(|v| {
             if v.is_empty() {
                 s.add(rect(x, top + 60, width, 40), "\u{e896}", 20, soft, 0, NoneOp);
-                s.add(rect(x, top + 104, width, 28), "Sin descargas en esta sesión", 14, soft, 0, NoneOp);
+                s.add(rect(x, top + 104, width, 28), "Aún no has descargado nada", 14, soft, 0, NoneOp);
             }
-            let fit = ((h - top - 60) / STEP).max(1) as usize;
-            for (n, i) in v.iter().take(fit).enumerate() {
-                let y = top + n as i32 * STEP;
-                s.add(rect(x, y, width, STEP - 8), "", 14, white, tile, DownOpen(i.key));
-                s.add(rect(x + 8, y + 8, width - 58, 26), name(&i.path), 14, white, 0, NoneOp);
+            let tall = |i: &Item| if i.state == State::Running && !i.held { 92 } else { 68 };
+            let room = h - 62 - top;
+            // Desde el final, cuántas caben: ahí acaba el desplazamiento.
+            let mut used = 0;
+            let fit = v.iter().rev().take_while(|i| {
+                used += tall(i);
+                used <= room
+            });
+            let last = v.len() - fit.count().max(1).min(v.len());
+            let first = self.scroll.get().min(last);
+            self.scroll.set(first);
+            let mut y = top;
+            for i in v.iter().skip(first) {
+                let step = tall(i);
+                if y + step > h - 62 && y > top {
+                    break;
+                }
+                let gone = i.state == State::Done && !i.path.exists();
+                s.add(rect(x, y, width, step - 8), "", 14, white, tile, DownOpen(i.key));
+                s.add(rect(x + 4, y + 8, 48, 44), "", 14, white, 0, NoneOp);
+                s.look(|l| {
+                    l.pic = i.pic.clone();
+                    l.big = 28;
+                });
+                let wide = width - 98;
+                s.add(rect(x + 48, y + 8, wide, 24), name(&i.path), 14, if gone { soft } else { white }, 0, NoneOp);
                 s.look(|l| l.left = true);
                 let status = match i.state {
-                    State::Running if i.held => "Retenida · Revisar".into(),
+                    State::Running if i.held => tr("Retenida · Revisar"),
                     State::Running if i.total > 0 => {
                         format!("{} / {}", size(i.got), size(i.total))
                     }
                     State::Running => size(i.got),
+                    State::Done if gone => tr("Ya no está en la carpeta"),
                     State::Done => format!("{} · {}", size(i.got.max(i.total)), tr("Abrir")),
-                    State::Failed => "Interrumpida · Reintentar".into(),
-                    State::Cancelled => "Cancelada".into(),
+                    State::Failed if i.op.is_none() => tr("Interrumpida"),
+                    State::Failed => tr("Interrumpida · Reintentar"),
+                    State::Cancelled => tr("Cancelada"),
                 };
-                s.add(rect(x + 8, y + 32, width - 58, 20), status, 13, soft, 0, NoneOp);
+                s.add(rect(x + 48, y + 31, wide, 20), status, 13, soft, 0, NoneOp);
                 s.look(|l| l.left = true);
-                if i.state == State::Running {
+                if i.state == State::Running && !i.held {
+                    let text = speed(i.rate, i.total - i.got);
+                    let fg = design::mix(accent, 0xffffff, 45);
+                    s.add(rect(x + 48, y + 50, wide, 19), text, 13, fg, 0, NoneOp);
+                    s.look(|l| l.left = true);
                     let all = width - 28;
                     let done = (all as i64 * i.got / i.total.max(i.got).max(1)) as i32;
                     let track = design::mix(tile, 0xffffff, 14);
-                    s.add(rect(x + 14, y + 55, all, 4), "", 13, 0, track, NoneOp);
-                    s.add(rect(x + 14, y + 55, done.max(4), 4), "", 13, 0, accent, NoneOp);
+                    s.add(rect(x + 14, y + 74, all, 4), "", 13, 0, track, NoneOp);
+                    s.add(rect(x + 14, y + 74, done.max(4), 4), "", 13, 0, accent, NoneOp);
                 }
                 let (glyph, action) = if i.state == State::Running {
                     ("\u{e711}", DownCancel(i.key))
@@ -572,6 +730,7 @@ impl App {
                     ("\u{e8b7}", DownFolder(i.key))
                 };
                 s.add(rect(x + width - 44, y + 12, 36, 36), glyph, 16, white, 0, action);
+                y += step;
             }
         });
         let half = (width - 6) / 2;

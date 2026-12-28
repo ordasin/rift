@@ -194,6 +194,68 @@ unsafe fn decide(a: &ICoreWebView2PermissionRequestedEventArgs, yes: bool) -> wi
     }
     a.SetState(if yes { COREWEBVIEW2_PERMISSION_STATE_ALLOW } else { COREWEBVIEW2_PERMISSION_STATE_DENY })
 }
+/// El motor pregunta antes de guardar cada contraseña y las cifra con la cuenta de Windows.
+pub unsafe fn passwords(v: &WebView, on: bool) {
+    if let Ok(s) = v.webview().Settings().and_then(|s| s.cast::<ICoreWebView2Settings4>()) {
+        let _ = s.SetIsPasswordAutosaveEnabled(on);
+    }
+}
+/// Borra las contraseñas guardadas. Avisa al terminar.
+pub unsafe fn forget_passwords(v: &WebView) -> windows::core::Result<()> {
+    let profile = v.webview().cast::<ICoreWebView2_13>()?.Profile()?.cast::<ICoreWebView2Profile2>()?;
+    profile.ClearBrowsingData(
+        COREWEBVIEW2_BROWSING_DATA_KINDS_PASSWORD_AUTOSAVE,
+        &ClearBrowsingDataCompletedHandler::create(Box::new(|r| {
+            let text = if r.is_ok() { "Contraseñas borradas." } else { "No se pudieron borrar las contraseñas." };
+            queue(Action::Notice(text.into()));
+            Ok(())
+        })),
+    )
+}
+/// Pide una imagen de la página. Se reduce en otro hilo y llega a la ventana como `SHOT`.
+pub unsafe fn snapshot(v: &WebView, hwnd: HWND, id: usize) {
+    use windows::Win32::System::Com::STREAM_SEEK_SET;
+    let Some(data) = windows::Win32::UI::Shell::SHCreateMemStream(None) else {
+        return;
+    };
+    let (copy, hwnd) = (data.clone(), hwnd as isize);
+    let done = CapturePreviewCompletedHandler::create(Box::new(move |r| {
+        r?;
+        let mut bytes = vec![];
+        let mut part = vec![0u8; 1 << 16];
+        copy.Seek(0, STREAM_SEEK_SET, None)?;
+        loop {
+            let mut n = 0;
+            copy.Read(part.as_mut_ptr().cast(), part.len() as u32, Some(&mut n)).ok()?;
+            if n == 0 {
+                break;
+            }
+            bytes.extend_from_slice(&part[..n as usize]);
+        }
+        let job = std::thread::spawn(move || {
+            let w = pop::CARD_W - 16;
+            let Some((h, p)) = design::Picture::shrink(&bytes, w, w * 9 / 16) else {
+                return;
+            };
+            let shot: *mut ui::Shot = Box::into_raw(Box::new((id, w, h, p)));
+            if PostMessageW(hwnd as HWND, ui::SHOT, 0, shot as isize) == 0 {
+                drop(Box::from_raw(shot));
+            }
+        });
+        ui::JOBS.with_borrow_mut(|j| {
+            j.retain(|j| !j.is_finished());
+            j.push(job);
+        });
+        Ok(())
+    }));
+    let _ = v.webview().CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG, &data, &done);
+}
+/// Tamaño de la página, en tanto por ciento.
+pub unsafe fn zoom(v: &WebView) -> usize {
+    let mut z = 1.;
+    let _ = v.controller().ZoomFactor(&mut z);
+    (z * 100.).round() as usize
+}
 pub unsafe fn attach(v: &WebView, id: usize, filter: Rc<Filter>) -> windows::core::Result<()> {
     let web = v.webview();
     let env = v.environment();
@@ -211,6 +273,17 @@ pub unsafe fn attach(v: &WebView, id: usize, filter: Rc<Filter>) -> windows::cor
                         queue(action)
                     }
                 }
+            }
+            Ok(())
+        })),
+        &mut token,
+    )?;
+    v.controller().add_ZoomFactorChanged(
+        &ZoomFactorChangedEventHandler::create(Box::new(move |c, _| {
+            if let Some(c) = c {
+                let mut z = 1.;
+                c.ZoomFactor(&mut z)?;
+                queue(Zoomed(id, (z * 100.).round() as usize));
             }
             Ok(())
         })),

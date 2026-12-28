@@ -19,6 +19,9 @@ fn glyph(name: &str) -> &'static str {
         "Nueva pestaña privada" => "\u{e727}",
         "Reabrir pestaña cerrada" => "\u{e7a7}",
         "Buscador" => "\u{e721}",
+        "Tamaño de la página" => "\u{e8a3}",
+        "Guardar contraseñas" => "\u{e8d7}",
+        "Borrar contraseñas…" => "\u{e74d}",
         "Importar favoritos" => "\u{e8b5}",
         "Navegador predeterminado" => "\u{e774}",
         "Actualizar solo" => "\u{e895}",
@@ -40,6 +43,7 @@ fn glyph(name: &str) -> &'static str {
         "RIFT Boost" => "\u{e945}",
         "Tema y personalización" => "\u{e790}",
         "Idioma" => "\u{f2b7}",
+        "Vista previa de pestañas" => "\u{e8a1}",
         "Consumo en la barra" | "Rendimiento" => "\u{e9d9}",
         "Bloquear anuncios" | "Solicitudes bloqueadas" => "\u{ece4}",
         "Mis dominios bloqueados" => "\u{e70f}",
@@ -68,6 +72,9 @@ fn about(name: &str) -> &'static str {
     match name {
         "Nueva pestaña privada" => "No deja historial ni cookies",
         "Reabrir pestaña cerrada" => "Recupera la última de esta sesión",
+        "Tamaño de la página" => "Cada web recuerda el suyo",
+        "Guardar contraseñas" => "Pregunta antes y las cifra Windows",
+        "Borrar contraseñas…" => "Todas las guardadas en RIFT",
         "Buscador" => "Se usa al escribir en la barra",
         "Importar favoritos" => "Desde Chrome, Edge, Brave y otros",
         "Navegador predeterminado" => "Abre en RIFT los enlaces de Windows",
@@ -89,6 +96,7 @@ fn about(name: &str) -> &'static str {
         "RIFT Boost" => "Libera memoria y minimiza RIFT",
         "Tema y personalización" => "Colores, fondos y reloj",
         "Idioma" => "Cambia al momento",
+        "Vista previa de pestañas" => "Al pasar el ratón por encima",
         "Consumo en la barra" => "Muestra RAM y CPU arriba",
         "Bloquear anuncios" => "Corta anuncios y rastreadores",
         "Mis dominios bloqueados" => "Tu propia lista, uno por línea",
@@ -96,7 +104,7 @@ fn about(name: &str) -> &'static str {
         "Guardar historial" => "Solo en este equipo",
         "Historial" => "Páginas visitadas",
         "Favoritos" => "Páginas guardadas",
-        "Descargas" => "Archivos de esta sesión",
+        "Descargas" => "Los últimos 50 archivos",
         "Borrar historial…" => "No se puede deshacer",
         "Rendimiento" => "Gráficas de memoria y procesador",
         "Suma de procesos" => "Incluye memoria compartida",
@@ -127,6 +135,8 @@ impl App {
         add("Nueva pestaña privada", open(), NewPrivate);
         add("Reabrir pestaña cerrada", open(), Reopen);
         add("Buscador", value(seek::name().into()), Engines);
+        let zoom = t.view.as_ref().map_or(100, |v| unsafe { engine::zoom(v) });
+        add("Tamaño de la página", value(format!("{zoom} %")), if t.view.is_some() { ZoomMenu } else { NoneOp });
         add("Importar favoritos", open(), ImportMenu);
         let first = unsafe { system::is_default() };
         add(
@@ -194,6 +204,7 @@ impl App {
             None => "Automático",
         };
         add("Idioma", value(name.into()), Languages);
+        add("Vista previa de pestañas", Some(Side::Switch(!self.on("no_peek"))), Toggle("no_peek"));
         add("Consumo en la barra", on("meter"), Toggle("meter"));
 
         add("Privacidad y datos", None, NoneOp);
@@ -204,6 +215,8 @@ impl App {
             value(self.filter.count.get().to_string()),
             NoneOp,
         );
+        add("Guardar contraseñas", Some(Side::Switch(!self.on("no_pass"))), Toggle("no_pass"));
+        add("Borrar contraseñas…", open(), ForgetPasswords);
         add("Guardar historial", on("record"), Toggle("record"));
         add("Historial", open(), Library(false));
         add("Favoritos", open(), Library(true));

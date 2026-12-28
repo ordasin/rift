@@ -81,10 +81,87 @@ impl Picture {
         }
         Some(Rc::new(Self(bmp.cast(), None, false)))
     }
+    /// Icono que Windows da a un archivo: el suyo o, si aún no se puede leer, el de su tipo.
+    pub unsafe fn shell(path: &std::path::Path, own: bool) -> Option<Rc<Self>> {
+        use windows_sys::Win32::UI::Shell::{SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_USEFILEATTRIBUTES};
+        const SIDE: i32 = 32;
+        let mut info: SHFILEINFOW = std::mem::zeroed();
+        let own = own && path.exists();
+        let flags = SHGFI_ICON | SHGFI_LARGEICON | if own { 0 } else { SHGFI_USEFILEATTRIBUTES };
+        // 0x80: un archivo corriente.
+        let name = wide(&path.to_string_lossy());
+        if SHGetFileInfoW(name.as_ptr(), 0x80, &mut info, size_of::<SHFILEINFOW>() as u32, flags) == 0 || info.hIcon.is_null() {
+            return None;
+        }
+        let c = Canvas::new(SIDE, SIDE);
+        let dc = CreateCompatibleDC(null_mut());
+        let old = SelectObject(dc, c.bmp);
+        let count = (SIDE * SIDE) as usize;
+        std::ptr::write_bytes(c.bits, 0, count);
+        DrawIconEx(dc, 0, 0, info.hIcon, SIDE, SIDE, 0, null_mut(), DI_NORMAL);
+        GdiFlush();
+        let mut p = std::slice::from_raw_parts(c.bits, count).to_vec();
+        SelectObject(dc, old);
+        DeleteDC(dc);
+        c.free();
+        DestroyIcon(info.hIcon);
+        // Los iconos antiguos no traen transparencia: lo dibujado es opaco.
+        if p.iter().all(|v| v >> 24 == 0) {
+            p.iter_mut().filter(|v| **v != 0).for_each(|v| *v |= 0xff000000);
+        }
+        let mut bmp = null_mut();
+        // 32 bits con transparencia ya multiplicada.
+        if GdipCreateBitmapFromScan0(SIDE, SIDE, 0, 0x000E_200B, null_mut(), &mut bmp) != 0 {
+            return None;
+        }
+        let mut data = BitmapData {
+            Width: SIDE as u32,
+            Height: SIDE as u32,
+            Stride: SIDE * 4,
+            PixelFormat: 0x000E_200B,
+            Scan0: p.as_ptr() as _,
+            Reserved: 0,
+        };
+        let area = Rect { X: 0, Y: 0, Width: SIDE, Height: SIDE };
+        let mode = (ImageLockModeWrite | ImageLockModeUserInputBuf) as u32;
+        if GdipBitmapLockBits(bmp, &area, mode, 0x000E_200B, &mut data) == 0 {
+            GdipBitmapUnlockBits(bmp, &mut data);
+        }
+        Some(Rc::new(Self(bmp.cast(), None, false)))
+    }
     pub unsafe fn save(&self, path: &std::path::Path) {
         // Codificador PNG de GDI+.
         let png = windows_sys::core::GUID::from_u128(0x557cf406_1a04_11d3_9a73_0000f81ef32e);
         GdipSaveImageToFile(self.0, wide(&path.to_string_lossy()).as_ptr(), &png, null_mut());
+    }
+    /// Alto que le corresponde con ese ancho.
+    pub unsafe fn height(&self, w: i32) -> i32 {
+        let (mut iw, mut ih) = (0, 0);
+        GdipGetImageWidth(self.0, &mut iw);
+        GdipGetImageHeight(self.0, &mut ih);
+        w * ih as i32 / (iw as i32).max(1)
+    }
+    /// Reduce una imagen al ancho `w` y, como mucho, al alto `h`, desde su parte de arriba.
+    pub unsafe fn shrink(data: &[u8], w: i32, h: i32) -> Option<(i32, Vec<u32>)> {
+        let pic = Self::stream(windows::Win32::UI::Shell::SHCreateMemStream(Some(data))?)?;
+        let all = pic.height(w);
+        let h = h.min(all).max(1);
+        let c = Canvas::new(w, h);
+        let dc = CreateCompatibleDC(null_mut());
+        let old = SelectObject(dc, c.bmp);
+        let mut g = null_mut();
+        if GdipCreateFromHDC(dc, &mut g) == 0 {
+            GdipSetInterpolationMode(g, InterpolationModeHighQualityBilinear);
+            GdipSetPixelOffsetMode(g, PixelOffsetModeHalf);
+            GdipDrawImageRectI(g, pic.0, 0, 0, w, all);
+            GdipDeleteGraphics(g);
+        }
+        GdiFlush();
+        let p = std::slice::from_raw_parts(c.bits, (w * h) as usize).to_vec();
+        SelectObject(dc, old);
+        DeleteDC(dc);
+        c.free();
+        Some((h, p))
     }
     pub unsafe fn draw(&self, dc: HDC, x: i32, y: i32, size: i32) {
         let mut g = null_mut();

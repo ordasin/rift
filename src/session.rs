@@ -7,8 +7,19 @@ pub fn can_unload(t: &Tab) -> bool {
     !t.private && !t.protected && !t.audio && t.downloads == 0 && allowed(&t.url)
 }
 fn pack<'a>(tabs: impl Iterator<Item = &'a Tab>) -> Vec<Value> {
+    let mut seen: Vec<Rc<tabs::Group>> = vec![];
     tabs.filter(|t| !t.private && allowed(&t.url))
-        .map(|t| json!({"url":t.url,"title":t.title,"protected":t.protected}))
+        .map(|t| {
+            let mut v = json!({"url":t.url,"title":t.title,"protected":t.protected});
+            if let Some(g) = &t.group {
+                let id = seen.iter().position(|s| Rc::ptr_eq(s, g)).unwrap_or_else(|| {
+                    seen.push(g.clone());
+                    seen.len() - 1
+                });
+                v["group"] = json!({"id":id,"name":*g.name.borrow(),"color":g.color.get(),"shut":g.shut.get()});
+            }
+            v
+        })
         .collect()
 }
 /// Letra que identifica una pestaña fijada hasta que llega su icono.
@@ -23,12 +34,24 @@ pub fn initial(url: &str) -> String {
 }
 /// Crea pestañas sin motor web. WebView2 se inicia al seleccionarlas.
 pub fn unpack(list: &Value) -> Vec<Tab> {
+    let mut seen: Vec<(u64, Rc<tabs::Group>)> = vec![];
     list.as_array()
         .into_iter()
         .flatten()
         .filter_map(|v| {
             let url = v["url"].as_str().filter(|u| allowed(u))?;
+            let g = &v["group"];
+            let group = g["id"].as_u64().map(|id| {
+                if let Some(s) = seen.iter().find(|s| s.0 == id) {
+                    return s.1.clone();
+                }
+                let color = g["color"].as_u64().unwrap_or(0) as usize;
+                let new = tabs::Group::new(g["name"].as_str().unwrap_or(""), color, g["shut"].as_bool().unwrap_or(false));
+                seen.push((id, new.clone()));
+                new
+            });
             Some(Tab {
+                group,
                 url: url.into(),
                 title: v["title"].as_str().unwrap_or("").chars().take(100).collect(),
                 protected: v["protected"].as_bool().unwrap_or(false),
@@ -88,11 +111,15 @@ impl App {
             return false;
         }
         t.fixed = !t.fixed;
+        t.group = None;
         self.order_tabs();
+        self.save_pins();
+        true
+    }
+    pub unsafe fn save_pins(&mut self) {
         let all = self.tabs.iter().chain(self.mini.iter().map(|m| &m.tab));
         self.config["pins"] = json!(pack(all.filter(|t| t.fixed)));
         self.save();
-        true
     }
     pub fn rescue(&mut self) {
         let pins = unpack(&self.config["pins"]);
@@ -274,6 +301,12 @@ fn groups_round_trip() {
         Tab::default(),
     ];
     let mut list = pack(tabs.iter());
+    let g = tabs::Group::new("Juegos", 3, true);
+    let inside = || Tab { url: "https://example.org/b".into(), group: Some(g.clone()), ..Default::default() };
+    let kept = unpack(&json!(pack([inside(), inside()].iter())));
+    assert!(tabs::same(&kept[0].group, &kept[1].group));
+    let k = kept[0].group.as_ref().unwrap();
+    assert!(*k.name.borrow() == "Juegos" && k.color.get() == 3 && k.shut.get());
     list.push(json!({"url":"file:///C:/secreto"}));
     let back = unpack(&json!(list));
     assert_eq!(back.len(), 1);

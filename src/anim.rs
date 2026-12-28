@@ -39,6 +39,10 @@ struct State {
     base: Option<Canvas>,
     held: bool,
     bar: f32,
+    /// Pestañas fuera de su sitio y a qué distancia.
+    shift: Vec<(usize, f32)>,
+    /// La que se lleva el ratón: no vuelve sola.
+    grip: Option<usize>,
 }
 thread_local! {static S: RefCell<State> = RefCell::default();}
 
@@ -169,6 +173,47 @@ impl State {
         }
     }
 }
+/// Distancia a la que se dibuja una pestaña de su sitio.
+pub fn shift(n: usize) -> i32 {
+    S.with_borrow(|s| s.shift.iter().find(|v| v.0 == n).map_or(0, |v| v.1.round() as i32))
+}
+pub fn sliding() -> bool {
+    S.with_borrow(|s| !s.shift.is_empty())
+}
+pub fn grip() -> Option<usize> {
+    S.with_borrow(|s| s.grip)
+}
+/// Todas parten de donde se ven y vuelven a su sitio.
+pub unsafe fn settle(hwnd: HWND, from: Vec<(usize, f32)>) {
+    let smooth = allowed();
+    S.with_borrow_mut(|s| {
+        s.hwnd = hwnd;
+        let grip = s.grip;
+        s.shift = from.into_iter().filter(|v| smooth || grip == Some(v.0)).collect();
+        s.run();
+    })
+}
+/// La pestaña sigue al ratón.
+pub fn carry(n: usize, by: i32) {
+    S.with_borrow_mut(|s| {
+        s.grip = Some(n);
+        s.shift.retain(|v| v.0 != n);
+        s.shift.push((n, by as f32));
+    })
+}
+pub fn regrip(n: usize) {
+    S.with_borrow_mut(|s| s.grip = s.grip.map(|_| n))
+}
+pub unsafe fn release(hwnd: HWND) {
+    let smooth = allowed();
+    S.with_borrow_mut(|s| {
+        s.hwnd = hwnd;
+        if s.grip.take().is_some() && !smooth {
+            s.shift.clear();
+        }
+        s.run();
+    })
+}
 pub unsafe fn hover(hwnd: HWND, next: Option<usize>) {
     let smooth = allowed();
     S.with_borrow_mut(|s| {
@@ -206,7 +251,7 @@ pub unsafe fn placed(hwnd: HWND, count: usize, open: bool, mark: Option<f32>) {
         }
         s.open = open;
         s.mark = match (s.mark, mark) {
-            (Some((now, _)), Some(to)) if smooth => {
+            (Some((now, _)), Some(to)) if smooth && s.shift.is_empty() => {
                 if now != to {
                     s.run();
                 }
@@ -603,6 +648,15 @@ pub unsafe fn tick(hwnd: HWND) {
                 let (a, b) = (from.min(*now) as i32, from.max(*now) as i32);
                 areas.push(rect(a - 15, 36, b - a + 31, 3));
             }
+        }
+        if !s.shift.is_empty() {
+            areas.push(rect(0, 0, width, 44));
+            let grip = s.grip;
+            for v in s.shift.iter_mut().filter(|v| grip != Some(v.0)) {
+                v.1 *= (-dt / 55.).exp();
+            }
+            s.shift.retain(|v| grip == Some(v.0) || v.1.abs() >= 0.5);
+            busy |= s.shift.iter().any(|v| grip != Some(v.0));
         }
         // Antes del primer fotograma no hay nada que se haya quedado viejo.
         s.dirty |= (pending || !labels.is_empty()) && s.known();

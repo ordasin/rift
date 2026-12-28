@@ -1,5 +1,20 @@
 # Cambios de RIFT
 
+## 0.9.0
+
+### Uso diario
+
+- Contraseñas: RIFT ofrece guardarlas y las rellena la próxima vez. Pregunta siempre antes, las cifra Windows y nunca se guardan desde una pestaña privada. Se desactiva o se borran todas en Ajustes › Privacidad y datos.
+- Las pestañas se mueven arrastrándolas, también las fijadas.
+- Tamaño de la página: cada web recuerda el suyo. Si no es el normal, el porcentaje aparece en la barra. Ctrl + más, Ctrl + menos y Ctrl + 0.
+- La lista de descargas se conserva al cerrar RIFT, hasta 50 archivos. Con el historial desactivado no se guarda, y las de pestañas privadas tampoco.
+
+### Aspecto
+
+- Vista previa de la página al dejar el ratón sobre una pestaña. Solo está en memoria, y no se toma en modo Gaming ni en pestañas privadas.
+- Grupos de pestañas con nombre y color. Se pliegan con un clic y vuelven al reabrir la sesión.
+- Descargas: icono de cada archivo, velocidad y tiempo restante.
+
 ## 0.8.7 · Descargas que no se quedan paradas
 
 - Los programas (`.exe` y similares) que SmartScreen retiene ya no se quedan parados al 100 %: RIFT pregunta si quieres conservarlos o descartarlos. Si cierras la pregunta, quedan como «Retenida · Revisar».

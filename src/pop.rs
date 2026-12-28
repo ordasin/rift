@@ -6,6 +6,9 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 pub const LIST: usize = 0;
 pub const TOAST: usize = 1;
 pub const TIP: usize = 2;
+/// Vista previa de una pestaña.
+pub const CARD: usize = 3;
+pub const CARD_W: i32 = 264;
 /// Hueco alrededor del panel para la sombra.
 const M: i32 = 16;
 const ROW: i32 = 42;
@@ -40,7 +43,7 @@ struct List {
     mouse: (i32, i32),
 }
 thread_local! {
-    static WINDOWS: Cell<[HWND; 3]> = const { Cell::new([null_mut(); 3]) };
+    static WINDOWS: Cell<[HWND; 4]> = const { Cell::new([null_mut(); 4]) };
     static STATE: RefCell<List> = RefCell::default();
 }
 unsafe fn window(kind: usize, owner: HWND) -> HWND {
@@ -379,6 +382,34 @@ pub unsafe fn tip(owner: HWND, x: i32, y: i32, s: &str) {
         SelectObject(dc, old);
     });
     DeleteObject(f);
+}
+/// Título, dominio y, si la hay, imagen de la página. `x` e `y` son su esquina en la pantalla.
+pub unsafe fn card(owner: HWND, x: i32, y: i32, title: &str, host: &str, pic: Option<Rc<design::Picture>>) {
+    if shown(LIST) {
+        return;
+    }
+    let hwnd = window(CARD, owner);
+    let mut r = RECT::default();
+    GetWindowRect(owner, &mut r);
+    let x = x.min(r.right - CARD_W - 8).max(r.left + 8);
+    let head = if host.is_empty() { 38 } else { 56 };
+    let image = pic.as_ref().map(|p| p.height(CARD_W - 16));
+    let h = head + image.map_or(0, |i| i + 8);
+    let fonts = [ui::font(14), ui::font(12)];
+    present(hwnd, x, y, CARD_W, h, 14., &|dc| unsafe {
+        let old = SelectObject(dc, fonts[0]);
+        text(dc, title, rect(14, 9, CARD_W - 28, 20), 0xf5f5fa, DT_LEFT);
+        SelectObject(dc, fonts[1]);
+        text(dc, host, rect(14, 29, CARD_W - 28, 18), 0x9a9aa6, DT_LEFT);
+        SelectObject(dc, old);
+        if let (Some(p), Some(i)) = (&pic, image) {
+            let area = rect(8, head, CARD_W - 16, i);
+            design::paper(dc, area, 8., p, area, 0, 0x30ffffff);
+        }
+    });
+    for f in fonts {
+        DeleteObject(f);
+    }
 }
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> isize {
     match msg {

@@ -44,6 +44,7 @@ struct List {
 }
 thread_local! {
     static WINDOWS: Cell<[HWND; 4]> = const { Cell::new([null_mut(); 4]) };
+    static LATE: RefCell<Option<String>> = const { RefCell::new(None) };
     static STATE: RefCell<List> = RefCell::default();
 }
 unsafe fn window(kind: usize, owner: HWND) -> HWND {
@@ -177,11 +178,37 @@ unsafe fn present(hwnd: HWND, x: i32, y: i32, w: i32, h: i32, r: f32, draw: &dyn
         SelectObject(dc, old);
         DeleteObject(bmp);
         if IsWindowVisible(hwnd) == 0 {
-            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            raise(hwnd);
             SetTimer(hwnd, 2, USER_TIMER_MINIMUM, None);
         }
     }
     DeleteDC(dc);
+}
+/// Enseña la ventana justo encima de RIFT. Con `ShowWindow` quedaría sobre todas las demás,
+/// también las aplicaciones que tapan a RIFT.
+unsafe fn raise(hwnd: HWND) {
+    let owner = GetWindow(hwnd, GW_OWNER);
+    let over = |w: HWND| GetWindowLongW(w, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0;
+    let mut after = GetWindow(owner, GW_HWNDPREV);
+    // Detrás de una ventana fija heredaría su sitio, por encima de todo.
+    if after.is_null() || after != hwnd && over(after) && !over(owner) {
+        after = HWND_TOP;
+    }
+    // Si ya está en su sitio, no puede ponerse detrás de sí misma.
+    let still = if after == hwnd { SWP_NOZORDER } else { 0 };
+    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW | still;
+    SetWindowPos(hwnd, after, 0, 0, 0, 0, flags);
+}
+/// RIFT es la aplicación con la que se está trabajando.
+pub unsafe fn front(owner: HWND) -> bool {
+    cfg!(feature = "probe") || GetForegroundWindow() == owner
+}
+/// Aviso que llega con RIFT detrás de otra aplicación: se guarda para cuando vuelva.
+pub fn later(s: &str) {
+    LATE.set(Some(s.into()));
+}
+pub fn late() -> Option<String> {
+    LATE.take()
 }
 unsafe fn text(dc: HDC, s: &str, r: RECT, color: u32, align: u32) {
     let mut r = r;
@@ -234,7 +261,7 @@ unsafe fn draw_list(l: &List, dc: HDC) {
             design::round(dc, rect(PAD + 4, y + 13, 3, ROW - 26), 1.5, l.color, None);
         }
         if let Some(pic) = &hit.pic {
-            pic.draw(dc, 22, y + ROW / 2 - 9, 18);
+            pic.draw(dc, 22., (y + ROW / 2 - 9) as f32, 18.);
         } else {
             SelectObject(dc, fonts[1]);
             let glyph = match hit.kind {
@@ -363,7 +390,7 @@ pub unsafe fn toast(owner: HWND, s: &str) {
 }
 /// `x` es el centro y `y` el borde superior, en la pantalla.
 pub unsafe fn tip(owner: HWND, x: i32, y: i32, s: &str) {
-    if shown(TIP) || shown(LIST) {
+    if shown(TIP) || shown(LIST) || !front(owner) {
         return;
     }
     let hwnd = window(TIP, owner);
@@ -385,7 +412,7 @@ pub unsafe fn tip(owner: HWND, x: i32, y: i32, s: &str) {
 }
 /// Título, dominio y, si la hay, imagen de la página. `x` e `y` son su esquina en la pantalla.
 pub unsafe fn card(owner: HWND, x: i32, y: i32, title: &str, host: &str, pic: Option<Rc<design::Picture>>) {
-    if shown(LIST) {
+    if shown(LIST) || !front(owner) {
         return;
     }
     let hwnd = window(CARD, owner);

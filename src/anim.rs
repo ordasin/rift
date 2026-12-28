@@ -43,6 +43,12 @@ struct State {
     shift: Vec<(usize, f32)>,
     /// La que se lleva el ratón: no vuelve sola.
     grip: Option<usize>,
+    /// Distancia de la lista de ajustes a su sitio.
+    roll: f32,
+    /// Interruptores y barras: etiqueta, posición, destino y cuánto tardan.
+    knobs: Vec<(usize, f32, f32, f32)>,
+    /// Marcador de sección: posición y destino.
+    rail: Option<(f32, f32)>,
 }
 thread_local! {static S: RefCell<State> = RefCell::default();}
 
@@ -233,6 +239,58 @@ pub unsafe fn hover(hwnd: HWND, next: Option<usize>) {
         s.run();
     })
 }
+/// La lista ya está en su sitio nuevo y llega a él desde donde se veía.
+pub unsafe fn roll(hwnd: HWND, by: i32) {
+    let smooth = allowed();
+    S.with_borrow_mut(|s| {
+        s.hwnd = hwnd;
+        if smooth {
+            s.roll += by as f32;
+            // La imagen del panel que entra no puede moverse por dentro.
+            s.panel = None;
+            s.run();
+        }
+    })
+}
+pub fn rolled() -> i32 {
+    S.with_borrow(|s| s.roll.round() as i32)
+}
+/// Posición de un interruptor, de 0 a 1. La primera vez aparece ya colocado.
+pub unsafe fn knob(n: usize, on: bool) -> f32 {
+    reach(n, on as u8 as f32, 60.)
+}
+/// Lo mismo con cualquier valor, como el progreso de una descarga.
+pub unsafe fn reach(n: usize, to: f32, ms: f32) -> f32 {
+    let smooth = allowed();
+    S.with_borrow_mut(|s| {
+        let Some(k) = s.knobs.iter_mut().find(|k| k.0 == n) else {
+            s.knobs.push((n, to, to, ms));
+            return to;
+        };
+        k.2 = to;
+        if !smooth {
+            k.1 = to;
+        }
+        let now = k.1;
+        if now != to {
+            s.run();
+        }
+        now
+    })
+}
+/// Posición del marcador, contada en secciones.
+pub unsafe fn rail(n: usize) -> f32 {
+    let to = n as f32;
+    let smooth = allowed();
+    S.with_borrow_mut(|s| {
+        let now = s.rail.map_or(to, |r| if smooth { r.0 } else { to });
+        s.rail = Some((now, to));
+        if now != to {
+            s.run();
+        }
+        now
+    })
+}
 pub fn heat(n: usize) -> f32 {
     S.with_borrow(|s| s.heat.iter().find(|h| h.0 == n).map_or(0., |h| h.1))
 }
@@ -245,6 +303,7 @@ pub unsafe fn placed(hwnd: HWND, count: usize, open: bool, mark: Option<f32>) {
         if s.count != count {
             // Los números ya no señalan las mismas etiquetas.
             s.heat.clear();
+            s.knobs.clear();
             s.count = count;
         }
         if open && !s.open && smooth {
@@ -253,6 +312,10 @@ pub unsafe fn placed(hwnd: HWND, count: usize, open: bool, mark: Option<f32>) {
             s.still = 0;
             s.drop_base();
             s.run();
+        }
+        if !open || !s.open {
+            s.knobs.clear();
+            (s.rail, s.roll) = (None, 0.);
         }
         s.open = open;
         s.mark = match (s.mark, mark) {
@@ -266,8 +329,8 @@ pub unsafe fn placed(hwnd: HWND, count: usize, open: bool, mark: Option<f32>) {
         };
     })
 }
-pub fn mark() -> Option<i32> {
-    S.with_borrow(|s| s.mark.map(|m| m.0.round() as i32))
+pub fn mark() -> Option<f32> {
+    S.with_borrow(|s| s.mark.map(|m| m.0))
 }
 /// Cambia el contenido del panel sin mover su columna de iconos.
 pub unsafe fn turn(hwnd: HWND) {
@@ -275,6 +338,8 @@ pub unsafe fn turn(hwnd: HWND) {
     let side = SCENE.with_borrow(side);
     let base = if smooth { ui::seen(hwnd, side) } else { None };
     S.with_borrow_mut(|s| {
+        s.knobs.clear();
+        s.roll = 0.;
         if smooth {
             s.hwnd = hwnd;
             s.still = 62;
@@ -514,6 +579,18 @@ pub unsafe fn replay(dc: HDC, clip: &RECT, s: &Scene, out: &Canvas) -> bool {
     }
     if sliding && !fades.iter().any(|a| within(&side, a)) {
         slide(clip, s, out, &side, &fresh);
+        // El marcador de sección viaja mientras entra el contenido: se dibuja al momento.
+        let live = S.with_borrow(|v| v.still > 0 && v.rail.is_some());
+        if let Some(r) = s.rail.filter(|_| live).and_then(|r| meet(&r, clip)) {
+            GdiFlush();
+            let saved = SaveDC(dc);
+            IntersectClipRect(dc, r.left, r.top, r.right, r.bottom);
+            hold(true);
+            s.paint(dc, &r);
+            hold(false);
+            RestoreDC(dc, saved);
+            GdiFlush();
+        }
     }
     if clip.top < 44 {
         s.draw_mark(dc);
@@ -624,6 +701,8 @@ pub fn busy() -> bool {
 pub unsafe fn tick(hwnd: HWND) {
     let hot = HOT.with(Cell::get);
     let (width, body, progress) = SCENE.with_borrow(|v| (v.width, v.body, if v.home { 0 } else { v.progress }));
+    let (list, rail) = SCENE.with_borrow(|v| (v.list, v.rail));
+    let mut landed = false;
     let mut areas: Vec<RECT> = vec![];
     let mut labels = vec![];
     let pending = GetUpdateRect(hwnd, null_mut(), 0) != 0;
@@ -642,6 +721,36 @@ pub unsafe fn tick(hwnd: HWND) {
             }
             *v > 0. || to > 0.
         });
+        for (n, now, to, ms) in s.knobs.iter_mut().filter(|k| k.1 != k.2) {
+            *now += (*to - *now) * (1. - (-dt / *ms).exp());
+            if (*to - *now).abs() < 0.002 {
+                *now = *to;
+            }
+            if !labels.contains(n) {
+                labels.push(*n);
+            }
+            busy |= now != to;
+        }
+        if s.roll != 0. {
+            s.roll *= (-dt / 70.).exp();
+            if s.roll.abs() < 0.5 {
+                (s.roll, landed) = (0., true);
+            }
+            busy |= s.roll != 0.;
+            // Incluye el tirador, a la derecha.
+            areas.extend(list.map(|l| rect(l.left, l.top, l.right - l.left + 16, l.bottom - l.top)));
+        }
+        if let Some((now, to)) = s.rail.as_mut().filter(|r| r.0 != r.1) {
+            *now += (*to - *now) * (1. - (-dt / 60.).exp());
+            if (*to - *now).abs() < 0.01 {
+                *now = *to;
+            }
+            busy |= now != to;
+            // Con el contenido entrando, ya se dibuja con él.
+            if s.panel.is_none() {
+                areas.extend(rail);
+            }
+        }
         if let Some((now, to)) = &mut s.mark {
             if now != to {
                 let from = *now;
@@ -713,7 +822,14 @@ pub unsafe fn tick(hwnd: HWND) {
             LIVE.fetch_add(1, SeqCst);
         }
     });
-    SCENE.with_borrow(|v| areas.extend(labels.iter().filter_map(|n| v.labels.get(*n)).map(|l| l.0)));
+    SCENE.with_borrow(|v| areas.extend(labels.iter().filter_map(|n| {
+        let r = v.labels.get(*n)?.0;
+        if !v.looks.get(n).is_some_and(|l| l.flow) {
+            return Some(r);
+        }
+        let by = rolled();
+        meet(&rect(r.left, r.top + by, r.right - r.left, r.bottom - r.top), &v.list?)
+    })));
     for r in areas {
         // El campo deja un hueco al moverse: se dibuja junto con la zona en la que está.
         let inside = |f: &Field| (r.left..r.right).contains(&f.1) && (r.top..r.bottom).contains(&f.2);
@@ -745,6 +861,9 @@ pub unsafe fn tick(hwnd: HWND) {
             s.drop_base();
         }
     });
+    if landed {
+        ui::settle_mouse(hwnd);
+    }
     if !busy() {
         ui::rest();
     }

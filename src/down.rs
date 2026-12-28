@@ -38,6 +38,9 @@ struct Item {
     rate: f64,
     /// Sale de una pestaña privada: no se apunta en disco.
     private: bool,
+    /// Quitada de la lista mientras su pestaña aún se está cerrando.
+    out: bool,
+    /// Logo de un programa ya descargado.
     pic: Option<Rc<design::Picture>>,
 }
 impl Default for Item {
@@ -60,6 +63,7 @@ impl Default for Item {
             seen: None,
             rate: 0.,
             private: false,
+            out: false,
             pic: None,
         }
     }
@@ -98,7 +102,7 @@ fn speeds() {
 pub fn dump() -> Value {
     ITEMS.with_borrow(|v| {
         v.iter()
-            .filter(|i| !i.private && matches!(i.state, State::Done | State::Failed))
+            .filter(|i| !i.private && !i.out && matches!(i.state, State::Done | State::Failed))
             .take(50)
             .map(|i| json!({"file":i.path,"size":i.got.max(i.total),"ok":i.state == State::Done}))
             .collect()
@@ -133,14 +137,14 @@ fn next() -> usize {
         n.get()
     })
 }
-/// Pide a Windows los iconos que falten. Un programa a medias aún no puede enseñar el suyo.
-pub unsafe fn icons() {
+/// Lee el logo de los programas terminados. Los demás archivos llevan el icono de su tipo.
+pub unsafe fn logos() {
     let need: Vec<_> = ITEMS.with_borrow(|v| {
-        let need = v.iter().filter(|i| i.pic.is_none());
-        need.map(|i| (i.key, i.path.clone(), i.state == State::Done)).take(24).collect()
+        let need = v.iter().filter(|i| i.pic.is_none() && i.state == State::Done && program(&i.path));
+        need.filter(|i| i.path.exists()).map(|i| (i.key, i.path.clone())).take(24).collect()
     });
-    for (key, path, done) in need {
-        let pic = design::Picture::shell(&path, done);
+    for (key, path) in need {
+        let pic = design::Picture::shell(&path, true);
         ITEMS.with_borrow_mut(|v| {
             if let Some(i) = v.iter_mut().find(|i| i.key == key) {
                 i.pic = pic;
@@ -259,6 +263,25 @@ fn name(p: &std::path::Path) -> String {
     p.file_name()
         .map_or("Archivo".into(), |n| n.to_string_lossy().into_owned())
 }
+/// Icono y color según el tipo de archivo.
+fn kind(p: &std::path::Path) -> (&'static str, u32) {
+    let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    match ext.as_str() {
+        "exe" | "msi" | "msix" | "appx" | "bat" | "apk" => ("\u{e7fc}", 0x4a8cff),
+        "zip" | "rar" | "7z" | "tar" | "gz" | "xz" | "iso" | "cab" => ("\u{e7b8}", 0xe0922a),
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg" | "ico" | "avif" => ("\u{e8b9}", 0xd45fc0),
+        "mp4" | "mkv" | "webm" | "avi" | "mov" => ("\u{e714}", 0xf0555f),
+        "mp3" | "wav" | "flac" | "ogg" | "m4a" | "opus" => ("\u{e8d6}", 0x2fb57a),
+        "pdf" | "doc" | "docx" | "odt" | "txt" | "md" | "rtf" | "xls" | "xlsx" | "csv" | "ppt" | "pptx" => ("\u{e8a5}", 0x8a6cff),
+        _ => ("\u{e7c3}", 0x2f9fb0),
+    }
+}
+#[test]
+fn kinds() {
+    let of = |s: &str| kind(std::path::Path::new(s)).0;
+    assert_eq!(of("a.ZIP"), of("b.7z"));
+    assert_ne!(of("a.exe"), of("exe"));
+}
 pub fn size(n: i64) -> String {
     let mb = n as f64 / 1048576.;
     let s = if mb >= 1024. {
@@ -335,12 +358,9 @@ pub unsafe fn begin(tab: usize, a: &ICoreWebView2DownloadStartingEventArgs) -> w
                 i.held = false;
                 if state == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED {
                     i.state = State::Done;
-                    // Ya entero, un programa puede enseñar su propio icono.
-                    i.pic = None;
                     // Los archivos que genera la página no informan de su tamaño.
                     i.got = fs::metadata(&i.path).map_or(i.got, |m| m.len() as i64);
                     i.total = i.got;
-                    note = Some(lang::fill("Descarga completada: {}", &[&name(&i.path)]));
                 } else if running {
                     i.state = State::Running;
                 } else if i.state != State::Cancelled {
@@ -360,7 +380,6 @@ pub unsafe fn begin(tab: usize, a: &ICoreWebView2DownloadStartingEventArgs) -> w
         })),
         &mut token,
     )?;
-    let text = lang::fill("Descargando {}", &[&name(&path)]);
     // Si el servidor corta, el motor empieza otra vez con el mismo archivo: es la misma descarga.
     let again = ITEMS.with_borrow_mut(|v| {
         let i = v.iter_mut().find(|i| {
@@ -394,7 +413,6 @@ pub unsafe fn begin(tab: usize, a: &ICoreWebView2DownloadStartingEventArgs) -> w
         }
     });
     queue(Download(tab, true));
-    queue(Notice(text));
     Ok(())
 }
 impl Item {
@@ -419,6 +437,7 @@ pub unsafe fn watch() -> (bool, Vec<usize>) {
     let mut notes = vec![];
     let mut gone = vec![];
     let mut moved = false;
+    let mut changed = false;
     let any = ITEMS.with_borrow_mut(|v| {
         for i in v.iter_mut().filter(|i| i.trash) {
             // Solo se deja borrar cuando el motor ya no la escribe.
@@ -467,10 +486,11 @@ pub unsafe fn watch() -> (bool, Vec<usize>) {
                 let ok = now != Disk::Cut;
                 i.state = if ok { State::Done } else { State::Failed };
                 i.op = None;
-                i.pic = None;
                 i.bye = Some(Instant::now());
-                let text = if ok { "Descarga completada: {}" } else { "La descarga se ha interrumpido: {}" };
-                notes.push(lang::fill(text, &[&name(&i.path)]));
+                changed = true;
+                if !ok {
+                    notes.push(lang::fill("La descarga se ha interrumpido: {}", &[&name(&i.path)]));
+                }
                 continue;
             }
             if let Some(copy) = &i.kept {
@@ -484,8 +504,10 @@ pub unsafe fn watch() -> (bool, Vec<usize>) {
                     }
                     i.state = if ok { State::Done } else { State::Failed };
                     (i.kept, i.op) = (None, None);
-                    let text = if ok { "Descarga completada: {}" } else { "La descarga se ha interrumpido: {}" };
-                    notes.push(lang::fill(text, &[&name(&i.path)]));
+                    changed = true;
+                    if !ok {
+                        notes.push(lang::fill("La descarga se ha interrumpido: {}", &[&name(&i.path)]));
+                    }
                 }
                 continue;
             }
@@ -505,7 +527,7 @@ pub unsafe fn watch() -> (bool, Vec<usize>) {
         }
         v.iter().any(|i| i.state == State::Running || i.trash || i.bye.is_some())
     });
-    if moved {
+    if moved || changed {
         queue(Progress);
     }
     for t in gone {
@@ -513,7 +535,6 @@ pub unsafe fn watch() -> (bool, Vec<usize>) {
     }
     for n in notes {
         queue(Notice(n));
-        queue(Progress);
     }
     (any, held)
 }
@@ -656,6 +677,18 @@ impl App {
             let _ = op.Cancel();
         }
     }
+    /// Quita una descarga de la lista. El archivo se queda donde está.
+    pub fn down_drop(&self, key: usize) {
+        let old = ITEMS.with_borrow_mut(|v| {
+            let n = v.iter().position(|i| i.key == key && i.state != State::Running)?;
+            if v[n].trash || v[n].bye.is_some() {
+                v[n].out = true;
+                return None;
+            }
+            Some(v.remove(n))
+        });
+        drop(old);
+    }
     pub fn down_clear(&self) {
         let old: Vec<Item> = ITEMS.with_borrow_mut(|v| {
             let (keep, old) = v.drain(..).partition(|i| i.state == State::Running || i.trash || i.bye.is_some());
@@ -665,81 +698,110 @@ impl App {
         drop(old);
     }
     pub fn down_rows(&self, s: &mut Scene, x: i32, width: i32, h: i32, accent: u32, tile: u32) {
+        const STEP: i32 = 64;
         let (white, soft) = (0xf5f5fa, 0xbcbcc8);
         let top = BAR + 58;
-        ITEMS.with_borrow(|v| {
-            if v.is_empty() {
-                s.add(rect(x, top + 60, width, 40), "\u{e896}", 20, soft, 0, NoneOp);
-                s.add(rect(x, top + 104, width, 28), "Aún no has descargado nada", 14, soft, 0, NoneOp);
+        let empty = ITEMS.with_borrow(|v| {
+            if v.iter().all(|i| i.out) {
+                let mid = x + width / 2;
+                s.add(rect(mid - 36, top + 70, 72, 72), "\u{e896}", 30, soft, tile, NoneOp);
+                s.add(rect(x, top + 160, width, 26), "Aún no has descargado nada", -16, white, 0, NoneOp);
+                s.add(rect(x, top + 188, width, 22), "Lo que descargues aparecerá aquí", 13, soft, 0, NoneOp);
+                return true;
             }
-            let tall = |i: &Item| if i.state == State::Running && !i.held { 92 } else { 68 };
-            let room = h - 62 - top;
-            // Desde el final, cuántas caben: ahí acaba el desplazamiento.
-            let mut used = 0;
-            let fit = v.iter().rev().take_while(|i| {
-                used += tall(i);
-                used <= room
+            // Cabecera: lo que está bajando en conjunto o, si no hay nada, dónde se guarda.
+            let live: Vec<&Item> = v.iter().filter(|i| i.state == State::Running && !i.held).collect();
+            let (title, text) = if live.is_empty() {
+                let place = v[0].path.parent().map_or(String::new(), |p| p.display().to_string());
+                (lang::fill("Archivos: {}", &[&v.iter().filter(|i| !i.out).count().to_string()]), place)
+            } else {
+                let left = live.iter().map(|i| (i.total - i.got).max(0)).sum();
+                let pace = speed(live.iter().map(|i| i.rate).sum(), left);
+                let part = progress().map_or(String::new(), |p| format!("{p} %"));
+                let text = if pace.is_empty() { part } else { format!("{part} · {pace}") };
+                (lang::fill("En curso: {}", &[&live.len().to_string()]), text)
+            };
+            s.add(rect(x, top, width, 66), title, -17, 0xffffff, design::mix(tile, accent, 46), NoneOp);
+            s.look(|l| {
+                l.tint = Some(accent);
+                l.icon = "\u{e896}";
+                l.detail = Some(text);
+                l.banner = true;
             });
-            let last = v.len() - fit.count().max(1).min(v.len());
-            let first = self.scroll.get().min(last);
+            let top = top + 76;
+            let count = v.iter().filter(|i| !i.out).count();
+            let fit = (((h - 62 - top) / STEP).max(1) as usize).min(count);
+            let first = self.scroll.get().min(count - fit);
             self.scroll.set(first);
-            let mut y = top;
-            for i in v.iter().skip(first) {
-                let step = tall(i);
-                if y + step > h - 62 && y > top {
-                    break;
-                }
+            (s.room, s.step) = (count - fit, STEP);
+            let list = rect(x, top, width, fit as i32 * STEP);
+            s.add(list, "", 14, white, tile, NoneOp);
+            s.look(|l| l.joined = Some((true, true)));
+            s.list = Some(list);
+            for (n, i) in v.iter().filter(|i| !i.out).enumerate() {
+                let y = top + (n as i32 - first as i32) * STEP;
+                let running = i.state == State::Running && !i.held;
                 let gone = i.state == State::Done && !i.path.exists();
-                s.add(rect(x, y, width, step - 8), "", 14, white, tile, DownOpen(i.key));
-                s.add(rect(x + 4, y + 8, 48, 44), "", 14, white, 0, NoneOp);
-                s.look(|l| {
-                    l.pic = i.pic.clone();
-                    l.big = 28;
-                });
-                let wide = width - 98;
-                s.add(rect(x + 48, y + 8, wide, 24), name(&i.path), 14, if gone { soft } else { white }, 0, NoneOp);
-                s.look(|l| l.left = true);
                 let status = match i.state {
                     State::Running if i.held => tr("Retenida · Revisar"),
-                    State::Running if i.total > 0 => {
-                        format!("{} / {}", size(i.got), size(i.total))
+                    State::Running => {
+                        let mut text = size(i.got);
+                        if i.total > 0 {
+                            text += &format!(" / {}", size(i.total));
+                        }
+                        if i.rate >= 1. {
+                            text += &format!(" · {}/s", size(i.rate as i64));
+                        }
+                        text
                     }
-                    State::Running => size(i.got),
                     State::Done if gone => tr("Ya no está en la carpeta"),
                     State::Done => format!("{} · {}", size(i.got.max(i.total)), tr("Abrir")),
                     State::Failed if i.op.is_none() => tr("Interrumpida"),
                     State::Failed => tr("Interrumpida · Reintentar"),
                     State::Cancelled => tr("Cancelada"),
                 };
-                s.add(rect(x + 48, y + 31, wide, 20), status, 13, soft, 0, NoneOp);
-                s.look(|l| l.left = true);
-                if i.state == State::Running && !i.held {
-                    let text = speed(i.rate, i.total - i.got);
-                    let fg = design::mix(accent, 0xffffff, 45);
-                    s.add(rect(x + 48, y + 50, wide, 19), text, 13, fg, 0, NoneOp);
-                    s.look(|l| l.left = true);
-                    let all = width - 28;
-                    let done = (all as i64 * i.got / i.total.max(i.got).max(1)) as i32;
-                    let track = design::mix(tile, 0xffffff, 14);
-                    s.add(rect(x + 14, y + 74, all, 4), "", 13, 0, track, NoneOp);
-                    s.add(rect(x + 14, y + 74, done.max(4), 4), "", 13, 0, accent, NoneOp);
-                }
-                let (glyph, action) = if i.state == State::Running {
-                    ("\u{e711}", DownCancel(i.key))
-                } else {
-                    ("\u{e8b7}", DownFolder(i.key))
+                let (icon, tint) = match i.state {
+                    State::Running if i.held => ("\u{e7ba}", 0xf0a030),
+                    State::Failed => ("\u{e7ba}", 0xff5a5a),
+                    State::Cancelled => (kind(&i.path).0, 0x6a6a76),
+                    _ if gone => (kind(&i.path).0, 0x6a6a76),
+                    _ => kind(&i.path),
                 };
-                s.add(rect(x + width - 44, y + 12, 36, 36), glyph, 16, white, 0, action);
-                y += step;
+                let dim = gone || i.state == State::Cancelled;
+                let tools = if i.state == State::Running {
+                    vec![("\u{e711}", DownCancel(i.key))]
+                } else {
+                    vec![("\u{ed25}", DownFolder(i.key)), ("\u{e74d}", DownDrop(i.key))]
+                };
+                let room = 18 + 38 * tools.len() as i32;
+                s.rows.insert(s.labels.len(), Some(settings::Side::Button(room)));
+                s.add(rect(x, y, width, STEP), name(&i.path), 14, if dim { soft } else { white }, 0, DownOpen(i.key));
+                s.look(|l| {
+                    (l.icon, l.tint, l.detail) = (icon, Some(tint), Some(status));
+                    (l.flow, l.more) = (true, n + 1 < count);
+                    l.pic = i.pic.clone().filter(|_| i.state == State::Done && !gone);
+                    l.done = (running && i.total > 0).then(|| (i.got as f32 / i.total as f32).clamp(0., 1.));
+                });
+                let face = design::mix(tile, 0xffffff, 8);
+                for (k, (glyph, action)) in tools.into_iter().rev().enumerate() {
+                    let r = rect(x + width - 44 - k as i32 * 38, y + 16, 32, 32);
+                    s.add(r, glyph, 15, white, face, action);
+                    s.look(|l| l.flow = true);
+                }
             }
+            if fit < count {
+                let all = fit as i32 * STEP;
+                let size = (all * fit as i32 / count as i32).max(40);
+                let at = top + (all - size) * first as i32 / (count - fit) as i32;
+                s.add(rect(x + width + 6, at, 4, size), "", 13, 0, 0x62626c, NoneOp);
+                s.look(|l| l.thumbed = (all - size) as f32 / ((count - fit) as i32 * STEP) as f32);
+            }
+            false
         });
-        let half = (width - 6) / 2;
-        for (n, (label, action)) in [("Abrir carpeta", DownFolder(0)), ("Vaciar lista", DownClear)]
-            .into_iter()
-            .enumerate()
-        {
-            let r = rect(x + n as i32 * (half + 6), h - 52, half, 38);
-            s.add(r, label, 14, white, tile, action);
+        if empty {
+            s.add(rect(x, h - 52, width, 38), "Abrir carpeta", 14, white, tile, DownFolder(0));
+            return;
         }
+        s.add(rect(x, h - 52, width, 38), "Vaciar lista", 14, white, tile, DownClear);
     }
 }

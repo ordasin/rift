@@ -7,6 +7,10 @@ pub struct Filter {
     pub list: std::cell::OnceCell<std::collections::HashSet<String>>,
     pub test_url: std::cell::RefCell<Option<String>>,
     pub on: Cell<bool>,
+    /// Preferir HTTPS, limpiar enlaces y pedir que no se siga a la persona.
+    pub https: Cell<bool>,
+    pub clean: Cell<bool>,
+    pub signal: Cell<bool>,
     pub count: Cell<usize>,
 }
 impl Filter {
@@ -530,8 +534,12 @@ pub unsafe fn attach(v: &WebView, id: usize, filter: Rc<Filter>) -> windows::cor
             COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
         )?;
     }
+    safe::attach(&web, id, filter.clone())?;
     web.add_WebResourceRequested(
         &WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
+            if let (Some(a), true) = (&args, filter.signal.get()) {
+                a.Request()?.Headers()?.SetHeader(w!("Sec-GPC"), w!("1"))?;
+            }
             if filter.on.get() {
                 if let Some(a) = args {
                     let mut uri = PWSTR::null();

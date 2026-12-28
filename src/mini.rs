@@ -139,7 +139,7 @@ unsafe extern "system" fn toolbar(t: HWND, msg: u32, wp: usize, lp: isize) -> is
                 1,
                 0,
                 0,
-                5,
+                4,
                 0,
                 wide("Segoe MDL2 Assets").as_ptr(),
             );

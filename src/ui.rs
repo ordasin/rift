@@ -14,13 +14,20 @@ use windows_sys::Win32::Graphics::GdiPlus::*;
 thread_local! {
  pub static JOBS: RefCell<Vec<std::thread::JoinHandle<()>>> = const { RefCell::new(vec![]) };
  pub static HOT: Cell<Option<usize>>=const{Cell::new(None)};
+ static WHEEL: Cell<i32>=const{Cell::new(0)};
  /// El usuario está moviendo un borde de la ventana.
  static SIZING: Cell<bool>=const{Cell::new(false)};
  static DOWN: Cell<Option<usize>>=const{Cell::new(None)};
 }
 fn hit(x: i32, y: i32) -> Option<usize> {
     SCENE.with_borrow(|s| {
-        s.labels.iter().rposition(|(r, _, _, _, _, a)| {
+        s.labels.iter().enumerate().rposition(|(i, (r, _, _, _, _, a))| {
+            // Las filas de una lista solo existen dentro de ella, y pueden estar en movimiento.
+            let flow = s.looks.get(&i).is_some_and(|l| l.flow);
+            if flow && !s.list.is_some_and(|l| y >= l.top && y < l.bottom) {
+                return false;
+            }
+            let y = if flow { y - anim::rolled() } else { y };
             !matches!(a, NoneOp | Clock | Chart(_))
                 && x >= r.left
                 && x < r.right
@@ -55,7 +62,8 @@ fn tip(a: &Action) -> Option<&'static str> {
         ZoomMenu => "Tamaño de la página",
         GroupFold(_) => "Plegar o desplegar el grupo",
         DownCancel(_) => "Cancelar la descarga",
-        DownFolder(_) => "Mostrar en la carpeta",
+        DownFolder(_) => "Abrir carpeta",
+        DownDrop(_) => "Quitar de la lista",
         Panel(1) => "Rendimiento",
         Float => "Sacar el vídeo a una ventana flotante",
         Dock => "Devolver el vídeo a su pestaña",
@@ -80,7 +88,7 @@ unsafe fn show_tip(hwnd: HWND) {
                 _ => return None,
             };
             // En los paneles, el nombre ya está escrito en la fila.
-            (l.0.top < BAR || matches!(l.5, Boost | Hibernate | Suspend | Vault | DownCancel(_) | DownFolder(1..)) && !s.rows.contains_key(&i))
+            (l.0.top < BAR || matches!(l.5, Boost | Hibernate | Suspend | Vault | DownCancel(_) | DownDrop(_) | DownFolder(1..)) && !s.rows.contains_key(&i))
                 .then_some((l.0, text))
         })
     });
@@ -241,6 +249,15 @@ unsafe fn hover(hwnd: HWND, next: Option<usize>) {
         SetWindowTextW(hwnd, wide(&format!("RIFT   /   {}", tr(tip))).as_ptr());
     });
 }
+/// Tras desplazar la lista, el ratón está sobre otra fila sin haberse movido.
+pub unsafe fn settle_mouse(hwnd: HWND) {
+    let mut p = POINT::default();
+    if cfg!(feature = "probe") || GetCursorPos(&mut p) == 0 || WindowFromPoint(p) != hwnd {
+        return;
+    }
+    ScreenToClient(hwnd, &mut p);
+    hover(hwnd, hit(p.x, p.y));
+}
 pub const BAR: i32 = 96;
 const ARRIVED: u32 = WM_APP + 79;
 /// Llega la imagen reducida de una pestaña: cuál, tamaño y píxeles.
@@ -272,12 +289,29 @@ pub struct Look {
     pub dot: Option<(u32, bool)>,
     /// Miniatura de un tema o de un fondo, si está en uso y su color.
     pub thumb: Option<(Option<Rc<design::Picture>>, bool, u32)>,
+    /// Fila de una lista que se desplaza, y si le sigue otra.
+    pub flow: bool,
+    pub more: bool,
+    /// Tirador de esa lista: cuánto se mueve por cada píxel de contenido.
+    pub thumbed: f32,
+    /// Progreso de una descarga, de 0 a 1.
+    pub done: Option<f32>,
+    /// Marcador de la sección abierta.
+    pub rail: bool,
 }
 #[derive(Default)]
 pub struct Scene {
     pub looks: Looks,
     pub theme: usize,
     pub gaming: bool,
+    /// Zona visible de la lista de ajustes y de la columna de secciones.
+    pub list: Option<RECT>,
+    pub rail: Option<RECT>,
+    pub section: usize,
+    /// Filas que quedan fuera de la vista.
+    pub room: usize,
+    /// Alto de cada una.
+    pub step: i32,
     /// Filas de ajustes por índice de etiqueta. `None` es un encabezado de sección.
     pub rows: std::collections::HashMap<usize, Option<settings::Side>>,
     pub progress: u8,
@@ -321,27 +355,82 @@ thread_local! {pub static SCENE:RefCell<Scene>=RefCell::new(Scene::default());}
 pub fn rgb(n: u32) -> u32 {
     (n >> 16) | (n & 0xff00) | ((n & 255) << 16)
 }
+/// Suavizado en las dos direcciones, sin los bordes de colores de ClearType.
+const SMOOTH: u32 = 4;
+const CLEAR: u32 = 5;
+/// La letra de Windows 11 está pensada para tamaños pequeños. Windows 10 no la trae.
+fn modern() -> bool {
+    static HAS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *HAS.get_or_init(|| {
+        let dir = std::env::var_os("SystemRoot").map(PathBuf::from);
+        dir.is_some_and(|d| d.join("Fonts\\SegUIVar.ttf").is_file())
+    })
+}
+/// Un tamaño negativo pide negrita.
 pub unsafe fn font(size: i32) -> HFONT {
+    let (face, weight, quality) = match (lang::target() == "zh-CN", size < 0) {
+        (true, true) => ("Microsoft YaHei UI", 850, SMOOTH),
+        (true, false) => ("Microsoft YaHei UI", 450, CLEAR),
+        (_, true) => ("Segoe UI", 850, SMOOTH),
+        _ if modern() => ("Segoe UI Variable Text", 400, SMOOTH),
+        _ => ("Segoe UI", 450, CLEAR),
+    };
     CreateFontW(
         -size.abs(),
         0,
         0,
         0,
-        if size < 0 { 850 } else { 450 },
+        weight,
         (size < -20) as u32,
         0,
         0,
         1,
         0,
         0,
-        5,
+        quality,
         0,
-        wide(if lang::target() == "zh-CN" { "Microsoft YaHei UI" } else { "Segoe UI" }).as_ptr(),
+        wide(face).as_ptr(),
     )
+}
+/// Recorte que termina con la fila que lo pidió.
+struct Cut(HDC, i32);
+impl Drop for Cut {
+    fn drop(&mut self) {
+        unsafe { RestoreDC(self.0, self.1) };
+    }
+}
+/// Letras ya creadas, por tamaño. Los iconos van aparte, a partir de `ICONS`.
+type Fonts = std::collections::HashMap<i32, HFONT>;
+const ICONS: i32 = 1000;
+thread_local! {static FONTS: RefCell<(&'static str, Fonts)> = RefCell::default();}
+unsafe fn drop_fonts(all: Fonts) {
+    for f in all.into_values() {
+        DeleteObject(f);
+    }
+}
+/// Se guardan entre un dibujo y el siguiente: crearlas cada vez costaba más que usarlas.
+unsafe fn borrow_fonts() -> Fonts {
+    let (lang, all) = FONTS.take();
+    if lang == lang::target() {
+        return all;
+    }
+    drop_fonts(all);
+    Fonts::default()
+}
+unsafe fn return_fonts(all: Fonts) {
+    // Al estirar la ventana cambian los tamaños: que no se acumulen.
+    if all.len() > 40 {
+        return drop_fonts(all);
+    }
+    let (_, other) = FONTS.replace((lang::target(), all));
+    drop_fonts(other);
+}
+unsafe fn icons(all: &mut Fonts, size: i32) -> HFONT {
+    *all.entry(ICONS + size).or_insert_with(|| glyphs(size))
 }
 pub unsafe fn glyphs(size: i32) -> HFONT {
     let name = wide("Segoe MDL2 Assets");
-    CreateFontW(-size, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, name.as_ptr())
+    CreateFontW(-size, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, SMOOTH, 0, name.as_ptr())
 }
 pub fn rect(x: i32, y: i32, w: i32, h: i32) -> RECT {
     RECT {
@@ -546,7 +635,7 @@ impl Scene {
         r: RECT,
         g: &[perf::Gauge; 2],
         heat: f32,
-        fonts: &mut std::collections::HashMap<i32, HFONT>,
+        fonts: &mut Fonts,
     ) {
         for (n, (name, value, _, alert)) in g.iter().enumerate() {
             let (at, size) = [(0, 104), (110, 84)][n];
@@ -578,7 +667,7 @@ impl Scene {
         look: &Look,
         text: &str,
         (bg, heat): (u32, f32),
-        fonts: &mut std::collections::HashMap<i32, HFONT>,
+        fonts: &mut Fonts,
     ) {
         let (_, name, size, fg, _, action) = &self.labels[i];
         let accent = if matches!(action, Action::Clear | Action::ForgetSites | Action::ForgetPasswords) { 0xff5a5a } else { look.tint.unwrap_or(self.color) };
@@ -588,7 +677,7 @@ impl Scene {
         let glow = (heat * 22.) as u32;
         if look.banner {
             // El icono de la sección, enorme y casi transparente, asoma por la derecha.
-            let huge = glyphs(92);
+            let huge = icons(fonts, 92);
             let old = SelectObject(dc, huge);
             let saved = SaveDC(dc);
             IntersectClipRect(dc, r.left, r.top + 1, r.right - 2, r.bottom - 1);
@@ -597,28 +686,31 @@ impl Scene {
             DrawTextW(dc, wide(look.icon).as_ptr(), -1, &mut b, DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_CENTER);
             RestoreDC(dc, saved);
             SelectObject(dc, old);
-            DeleteObject(huge);
         }
-        design::shape(dc, b, if look.banner { 13. } else { 10. }, 0xff000000 | design::mix(accent, 0xffffff, 10 + glow / 2), Some(0xff000000 | design::mix(accent, 0x000000, 34 - glow)), None);
-        let icons = glyphs(if look.banner { 20 } else { 15 });
-        let old = SelectObject(dc, icons);
+        if look.pic.is_none() {
+            design::shape(dc, b, if look.banner { 13. } else { 10. }, 0xff000000 | design::mix(accent, 0xffffff, 10 + glow / 2), Some(0xff000000 | design::mix(accent, 0x000000, 34 - glow)), None);
+        }
+        let old = SelectObject(dc, icons(fonts, if look.banner { 20 } else { 15 }));
         let flags = DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS;
         SetTextColor(dc, 0xffffff);
-        DrawTextW(dc, wide(look.icon).as_ptr(), -1, &mut b, flags | DT_CENTER);
+        if let Some(pic) = &look.pic {
+            // El logo propio de un programa va sin placa.
+            pic.draw(dc, b.left as f32, b.top as f32, side as f32);
+        } else {
+            DrawTextW(dc, wide(look.icon).as_ptr(), -1, &mut b, flags | DT_CENTER);
+        }
         let mut end = r.right - 14;
         match self.rows.get(&i) {
             Some(Some(settings::Side::Switch(on))) => {
-                design::switch(dc, r.right - 50, mid - 9, *on, self.color);
+                design::switch(dc, r.right - 50, mid - 9, anim::knob(i, *on), self.color);
                 end = r.right - 58;
             }
             Some(Some(settings::Side::Value(v))) if v == "›" => {
-                let small = glyphs(11);
-                SelectObject(dc, small);
+                SelectObject(dc, icons(fonts, 11));
                 SetTextColor(dc, rgb(design::mix(0x8c8c98, self.color, (heat * 100.) as u32)));
                 let mut b = rect(r.right - 30 + (heat * 3.) as i32, r.top, 18, r.bottom - r.top);
                 DrawTextW(dc, wide("\u{e76c}").as_ptr(), -1, &mut b, flags | DT_CENTER);
                 SelectObject(dc, old);
-                DeleteObject(small);
                 end = r.right - 34;
             }
             Some(Some(settings::Side::Value(v))) => {
@@ -638,9 +730,20 @@ impl Scene {
                 DrawTextW(dc, v.as_ptr(), -1, &mut b, flags | DT_CENTER);
                 end = r.right - w - 18;
             }
+            Some(Some(settings::Side::Button(room))) => end = r.right - room,
             _ => {}
         }
         let left = r.left + 12 + side + 12;
+        let mut mid = mid;
+        if let Some(done) = look.done {
+            // El texto sube un poco y deja sitio a la barra.
+            mid -= 6;
+            let (y, all) = (mid as f32 + 23., (end - left) as f32);
+            let track = design::mix(bg, 0xffffff, 12);
+            design::form(dc, (left as f32, y, all, 4.), 2., 0xff000000 | track, None, None);
+            let part = (all * anim::reach(i, done, 260.)).max(4.);
+            design::form(dc, (left as f32, y, part, 4.), 2., 0xff000000 | self.color, None, None);
+        }
         let f = *fonts.entry(*size).or_insert_with(|| font(*size));
         SelectObject(dc, f);
         SetTextColor(dc, rgb(*fg));
@@ -652,7 +755,6 @@ impl Scene {
         let mut b = rect(left, mid + 1, end - left, 17);
         DrawTextW(dc, wide(text).as_ptr(), -1, &mut b, flags);
         SelectObject(dc, old);
-        DeleteObject(icons);
     }
     pub fn add(
         &mut self,
@@ -702,10 +804,10 @@ impl Scene {
     /// La marca viaja de una pestaña a otra.
     pub unsafe fn draw_mark(&self, dc: HDC) {
         let by = self.tabs.iter().find(|t| t.1 .2).map_or(0, |t| anim::shift(*t.0));
-        if let Some(x) = anim::mark().map(|x| x + by) {
+        if let Some(x) = anim::mark().map(|x| x + by as f32) {
             let small = self.labels.iter().any(|l| matches!(l.5, Select(n) if l.0.top == 4 && l.0.right - l.0.left < 50 && self.tabs.get(&n).is_some_and(|t| t.2)));
-            let w = if small { 14 } else { 26 };
-            design::round(dc, rect(x - w / 2, 36, w, 3), 1.5, self.color, None);
+            let w = if small { 14. } else { 26. };
+            design::form(dc, (x - w / 2., 36., w, 3.), 1.5, 0xff000000 | self.color, None, None);
         }
     }
     /// Fondo del panel abierto: cristal en el inicio y color liso sobre una página.
@@ -860,8 +962,8 @@ impl Scene {
             fill(dc, rect(0, BAR - 3, done as i32, 3), self.color);
         }
         SetBkMode(dc, TRANSPARENT as _);
-        let mut fonts = std::collections::HashMap::new();
-        let icon_font = glyphs(17);
+        let mut fonts = borrow_fonts();
+        let icon_font = icons(&mut fonts, 17);
         let plain = Look::default();
         let labels: &[Label] = if ground == anim::Ground::Bare { &[] } else { &self.labels };
         // La pestaña que se arrastra va encima de las demás.
@@ -870,7 +972,15 @@ impl Scene {
         let below = labels.iter().enumerate().filter(|l| !top(l.1));
         for (i, (r, label, size, fg, base, action)) in below.chain(labels.iter().enumerate().filter(|l| top(l.1))) {
             let by = if let (Select(n) | Close(n), true) = (action, r.top < 44) { anim::shift(*n) } else { 0 };
-            let r = &rect(r.left + by, r.top, r.right - r.left, r.bottom - r.top);
+            let look = self.looks.get(&i).unwrap_or(&plain);
+            let down = if look.flow {
+                anim::rolled()
+            } else if look.thumbed > 0. {
+                -(anim::rolled() as f32 * look.thumbed).round() as i32
+            } else {
+                0
+            };
+            let r = &rect(r.left + by, r.top + down, r.right - r.left, r.bottom - r.top);
             let lifted = grip.is_some() && matches!(action, Select(n) if r.top == 4 && Some(*n) == grip);
             let base = &if lifted && *base == 0 { design::PIN[self.theme] } else { *base };
             if r.left >= clip.right
@@ -880,7 +990,23 @@ impl Scene {
             {
                 continue;
             }
-            let look = self.looks.get(&i).unwrap_or(&plain);
+            if look.rail {
+                let (at, color) = settings::rail(anim::rail(self.section));
+                let y = r.top as f32 + at * 50.;
+                design::form(dc, (r.left as f32 + 5., y, 44., 44.), 12., 0xff000000 | color, None, None);
+                design::form(dc, (r.left as f32, y + 12., 3., 20.), 1.5, 0xff000000 | color, None, None);
+                continue;
+            }
+            let mut _cut = None;
+            if let (true, Some(l)) = (look.flow, &self.list) {
+                if r.bottom <= l.top || r.top >= l.bottom {
+                    continue;
+                }
+                if r.top < l.top || r.bottom > l.bottom {
+                    _cut = Some(Cut(dc, SaveDC(dc)));
+                    IntersectClipRect(dc, l.left, l.top + 1, l.right, l.bottom - 1);
+                }
+            }
             let idle = matches!(action, NoneOp | Focus | Search | Chart(_));
             let heat = if idle { 0. } else { anim::heat(i) };
             let over = heat > 0.5;
@@ -979,6 +1105,7 @@ impl Scene {
                 let solid = |c| 0xff000000 | c;
                 let (top, low) = (design::mix(*bg, 0xffffff, 4), design::mix(*bg, self.color, 13));
                 design::shape(dc, *r, 12., solid(top), Some(solid(low)), None);
+            } else if look.flow && look.detail.is_some() {
             } else if *base == 0 && heat > 0. {
                 design::shape(dc, *r, 12., veil, None, None);
             } else if *bg != 0 {
@@ -1011,7 +1138,19 @@ impl Scene {
                 }
             }
             if let Some(text) = &look.detail {
-                self.setting(dc, r, i, look, text, (*bg, heat), &mut fonts);
+                let mut face = *bg;
+                if look.flow {
+                    // La tarjeta está debajo: la fila solo pone su resalte y su raya.
+                    face = design::TILE[self.theme];
+                    if heat > 0. {
+                        let area = rect(r.left + 4, r.top + 4, r.right - r.left - 8, r.bottom - r.top - 8);
+                        design::shape(dc, area, 11., ((heat * 22.) as u32) << 24 | 0xffffff, None, None);
+                    }
+                    if look.more {
+                        fill(dc, rect(r.left + 56, r.bottom - 1, r.right - r.left - 68, 1), design::mix(face, 0xffffff, 7));
+                    }
+                }
+                self.setting(dc, r, i, look, text, (face, heat), &mut fonts);
                 continue;
             }
             if let (Downloads, Some(n), true) = (action, self.down, r.top < BAR) {
@@ -1044,15 +1183,15 @@ impl Scene {
                 area.right = area.left + 42;
             }
             if shortcut {
-                let size = 32 + (heat * 4.).round() as i32;
-                let x = (r.left + r.right - size) / 2;
-                let y = r.top + (r.bottom - r.top - 55) / 2 + (32 - size) / 2;
+                let size = 32. + heat * 4.;
+                let x = (r.left + r.right) as f32 / 2. - size / 2.;
+                let y = (r.top + (r.bottom - r.top - 55) / 2) as f32 + (32. - size) / 2.;
                 if let Some(pic) = &look.pic {
                     pic.draw(dc, x, y, size);
                 } else {
-                    let mut b = rect(x, y, size, size);
+                    let mut b = rect(x.round() as i32, y.round() as i32, size.round() as i32, size.round() as i32);
                     let tint = design::mix(0x26262e, self.color, if look.letter.is_some() { 45 } else { 0 });
-                    design::round(dc, b, size as f32 / 2., tint, None);
+                    design::form(dc, (x, y, size, size), size / 2., 0xff000000 | tint, None, None);
                     let sign = look.letter.as_deref().unwrap_or("\u{e710}");
                     let big = *fonts.entry(-16).or_insert_with(|| font(-16));
                     SelectObject(dc, if look.letter.is_some() { big } else { icon_font });
@@ -1064,7 +1203,7 @@ impl Scene {
             if let Select(n) = action {
                 if r.top == 4 && r.right - r.left < 50 {
                     if let Some(pic) = self.tabs.get(n).and_then(|t| t.0.as_ref()) {
-                        pic.draw(dc, r.left + 9, r.top + 9, 18);
+                        pic.draw(dc, (r.left + 9) as f32, (r.top + 9) as f32, 18.);
                         SelectObject(dc, old);
                         continue;
                     }
@@ -1074,7 +1213,7 @@ impl Scene {
                     area.right -= 28;
                     if let Some((pic, audio, _)) = self.tabs.get(n) {
                         if let Some(pic) = pic {
-                            pic.draw(dc, area.left, r.top + 10, 16);
+                            pic.draw(dc, area.left as f32, (r.top + 10) as f32, 16.);
                             area.left += 22;
                         }
                         if *audio {
@@ -1097,7 +1236,7 @@ impl Scene {
             }
             if let Some(pic) = look.pic.as_ref().filter(|_| !shortcut) {
                 let side = if look.big > 0 { look.big } else { 16 };
-                pic.draw(dc, r.left + 11, (r.top + r.bottom - side) / 2, side);
+                pic.draw(dc, (r.left + 11) as f32, ((r.top + r.bottom - side) / 2) as f32, side as f32);
                 area.left += 26;
             } else if !look.icon.is_empty() {
                 SelectObject(dc, icon_font);
@@ -1119,7 +1258,7 @@ impl Scene {
                 area.left += if side.is_some() { 9 } else { 5 };
                 match side {
                     Some(settings::Side::Switch(on)) => {
-                        design::switch(dc, r.right - 47, (r.top + r.bottom) / 2 - 9, *on, self.color);
+                        design::switch(dc, r.right - 47, (r.top + r.bottom) / 2 - 9, anim::knob(i, *on), self.color);
                         area.right -= 50;
                     }
                     Some(settings::Side::Value(v)) => {
@@ -1137,7 +1276,7 @@ impl Scene {
                         SetTextColor(dc, rgb(*fg));
                         area.right -= 14 + v.chars().map(|c| if c as u32 > 0x2e80 { 15 } else { 8 }).sum::<i32>();
                     }
-                    None => {}
+                    _ => {}
                 }
             }
             DrawTextW(
@@ -1152,10 +1291,7 @@ impl Scene {
         if clip.top < 44 && !anim::held() {
             self.draw_mark(dc);
         }
-        DeleteObject(icon_font);
-        for f in fonts.values() {
-            DeleteObject(*f);
-        }
+        return_fonts(fonts);
     }
 }
 pub unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> isize {
@@ -1236,6 +1372,12 @@ pub unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             queue(Unlist);
             DefWindowProcW(hwnd, msg, wp, lp)
         }
+ WM_ACTIVATE => {
+            if let Some(s) = pop::late() {
+                queue(Notice(s));
+            }
+            DefWindowProcW(hwnd, msg, wp, lp)
+        }
  WM_ERASEBKGND => 1,
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
@@ -1291,7 +1433,12 @@ pub unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             0
         }
         WM_MOUSEWHEEL => {
-            queue(Scroll(if (wp >> 16) as i16 > 0 { -3 } else { 3 }));
+            // Una muesca son tres filas. Los paneles táctiles mandan trozos pequeños que se suman.
+            let turn = WHEEL.get() - (wp >> 16) as i16 as i32;
+            WHEEL.set(turn % 40);
+            if turn / 40 != 0 {
+                queue(Scroll(turn / 40));
+            }
             0
         }
         WM_RBUTTONUP => {

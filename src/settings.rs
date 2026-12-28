@@ -6,6 +6,8 @@ use super::*;
 pub enum Side {
     Switch(bool),
     Value(String),
+    /// Deja sitio a la derecha para botones propios.
+    Button(i32),
 }
 type Row = (String, Option<Side>, Action, &'static str);
 
@@ -62,6 +64,10 @@ fn glyph(name: &str) -> &'static str {
         "Animaciones" => "\u{e916}",
         "Reloj y fecha" => "\u{e823}",
         "Protección contra rastreo" => "\u{ea18}",
+        "Preferir HTTPS" => "\u{e72e}",
+        "Limpiar enlaces" => "\u{e71b}",
+        "Pedir que no me sigan" => "\u{e8f8}",
+        "Ocultar IP en WebRTC" => "\u{e968}",
         "Borrar cookies y caché…" => "\u{e74d}",
         "Borrar historial al cerrar" => "\u{e7e8}",
         _ => "",
@@ -77,6 +83,16 @@ pub const SECTIONS: [(&str, &str, &str); 7] = [
     ("Privacidad y datos", "\u{e72e}", "Lo que se guarda y lo que se bloquea"),
     ("Información", "\u{e946}", "Versión, consumo y ayuda"),
 ];
+/// Alto de una fila.
+pub const STEP: i32 = 54;
+/// Sitio y color del marcador, también a medio camino entre dos secciones.
+pub fn rail(at: f32) -> (f32, u32) {
+    let last = TINTS.len() - 1;
+    let at = at.clamp(0., last as f32);
+    let n = at as usize;
+    let color = design::mix(TINTS[n], TINTS[(n + 1).min(last)], (at.fract() * 100.) as u32);
+    (at, design::mix(color, 0x000000, 14))
+}
 /// Color de cada sección, en el mismo orden.
 const TINTS: [u32; 7] = [0x3d8bff, 0x8f6bff, 0xf0364a, 0x23b26d, 0xe0559b, 0xe08a1e, 0x1fa3b8];
 /// Explicación corta bajo el nombre de cada ajuste.
@@ -85,6 +101,10 @@ fn about(name: &str) -> &'static str {
         "Nueva pestaña privada" => "No deja historial ni cookies",
         "Reabrir pestaña cerrada" => "Recupera la última de esta sesión",
         "Tamaño de la página" => "Cada web recuerda el suyo",
+        "Preferir HTTPS" => "Conexión cifrada si la web la tiene",
+        "Limpiar enlaces" => "Quita los códigos de seguimiento",
+        "Pedir que no me sigan" => "Avisa a las webs con la señal GPC",
+        "Ocultar IP en WebRTC" => "Útil con VPN. Al reiniciar RIFT",
         "Guardar contraseñas" => "Pregunta antes y las cifra Windows",
         "Borrar contraseñas…" => "Todas las guardadas en RIFT",
         "Buscador" => "Se usa al escribir en la barra",
@@ -256,6 +276,14 @@ impl App {
             value(["Normal", "Estricta"][track].into()),
             Set("track", next(&[0, 1], track)),
         );
+        for (name, key) in [
+            ("Preferir HTTPS", "no_https"),
+            ("Limpiar enlaces", "no_clean"),
+            ("Pedir que no me sigan", "no_gpc"),
+            ("Ocultar IP en WebRTC", "no_rtc"),
+        ] {
+            add(name, Some(Side::Switch(!self.on(key))), Toggle(key));
+        }
         add("Borrar cookies y caché…", open(), ForgetSites);
         add("Guardar contraseñas", Some(Side::Switch(!self.on("no_pass"))), Toggle("no_pass"));
         add("Borrar contraseñas…", open(), ForgetPasswords);
@@ -303,18 +331,20 @@ impl App {
         h: i32,
         tile: u32,
     ) {
-        const STEP: i32 = 54;
         const RAIL: i32 = 54;
         let now = self.section.get().min(SECTIONS.len() - 1);
         let top = BAR + 58;
+        // Un solo marcador que viaja de una sección a otra, debajo de los iconos.
+        let rail = rect(x - 11, top, 50, SECTIONS.len() as i32 * 50 - 6);
+        s.add(rail, "", 13, 0, 0, NoneOp);
+        s.look(|l| l.rail = true);
+        s.rail = Some(rail);
+        s.section = now;
         for (n, (_, icon, _)) in SECTIONS.iter().enumerate() {
             let on = n == now;
             let r = rect(x - 6, top + n as i32 * 50, 44, 44);
             let fg = if on { 0xffffff } else { design::mix(TINTS[n], 0xffffff, 48) };
-            s.add(r, *icon, 17, fg, if on { design::mix(TINTS[n], 0x000000, 14) } else { 0 }, Section(n));
-            if on {
-                s.add(rect(x - 11, r.top + 12, 3, 20), "", 13, 0, TINTS[n], NoneOp);
-            }
+            s.add(r, *icon, 17, fg, 0, Section(n));
         }
         let (x, width) = (x + RAIL, width - RAIL);
         let (name, icon, text) = SECTIONS[now];
@@ -342,15 +372,22 @@ impl App {
         // Al cambiar de tamaño, la posición no puede quedar más allá del final.
         let first = self.scroll.get().min(count - fit);
         self.scroll.set(first);
-        for (n, (name, side, action, icon)) in rows.into_iter().enumerate().skip(first).take(fit) {
+        (s.room, s.step) = (count - fit, STEP);
+        // Una tarjeta fija y, dentro, todas las filas: así se ven pasar al desplazarlas.
+        let list = rect(x, top, width, fit as i32 * STEP);
+        s.add(list, "", 14, 0xf5f5fa, tile, NoneOp);
+        s.look(|l| l.joined = Some((true, true)));
+        s.list = Some(list);
+        for (n, (name, side, action, icon)) in rows.into_iter().enumerate() {
             let text = tr(about(&name));
             s.rows.insert(s.labels.len(), side);
-            s.add(rect(x, top + (n - first) as i32 * STEP, width, STEP), name, 14, 0xf5f5fa, tile, action);
+            s.add(rect(x, top + (n as i32 - first as i32) * STEP, width, STEP), name, 14, 0xf5f5fa, 0, action);
             s.look(|l| {
                 l.icon = icon;
                 l.tint = Some(tint);
                 l.detail = Some(text);
-                l.joined = Some((n == first, n + 1 == first + fit));
+                l.flow = true;
+                l.more = n + 1 < count;
             });
         }
         if foot {
@@ -380,6 +417,7 @@ impl App {
             s.add(rect(left, top, 14, at - top), "", 13, 0, 0, Scroll(-page));
             s.add(rect(left, at + size, 14, top + all - at - size), "", 13, 0, 0, Scroll(page));
             s.add(rect(left + 5, at, 4, size), "", 13, 0, 0x62626c, NoneOp);
+            s.look(|l| l.thumbed = (all - size) as f32 / ((count - fit) as i32 * STEP) as f32);
         }
     }
 }

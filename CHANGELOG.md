@@ -1,5 +1,29 @@
 # Cambios de RIFT
 
+## 0.11.0 · Más suave y más privado
+
+### Aspecto y movimiento
+
+- Letras e iconos sin bordes de sierra ni colores en los cantos.
+- Las listas de Ajustes y Descargas se desplazan de forma continua con la rueda, en vez de saltar.
+- Los interruptores se deslizan y el marcador de sección viaja de una a otra.
+- Panel de descargas nuevo: resumen arriba, un color por tipo de archivo, el logo real de cada programa y una barra de progreso que avanza sin saltos. Cada descarga lleva al lado sus botones para abrir la carpeta y quitarla de la lista.
+
+### Seguridad y privacidad
+
+Todo viene encendido y se puede apagar en Ajustes › Privacidad y datos.
+
+- Preferir HTTPS: abre la versión cifrada de cada web. Si no la tiene, vuelve sola a la normal.
+- Limpiar enlaces: quita los códigos de seguimiento, como `utm_source`, `gclid` o `fbclid`.
+- Pedir que no me sigan: envía la señal GPC a las webs.
+- Ocultar IP en WebRTC: con una VPN, las webs no ven las otras direcciones del equipo.
+- Las pestañas privadas usan siempre la protección estricta contra rastreo.
+
+### Correcciones
+
+- Los avisos ya no se colocan por encima de otras aplicaciones: si RIFT está detrás, esperan a que vuelvas.
+- Descargar un archivo ya no muestra un aviso al empezar ni al terminar. Solo avisa si se interrumpe.
+
 ## 0.10.1 · Primera vez en RIFT
 
 - Al abrir RIFT por primera vez, una ventana te deja elegir el buscador, el tema y lo básico: bloquear anuncios, recuperar tus pestañas, detectar juegos y guardar el historial. Cada cambio se ve al momento, y todo se puede cambiar después en Ajustes.

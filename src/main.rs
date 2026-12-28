@@ -10,6 +10,7 @@ mod import;
 mod install;
 mod lang;
 mod scene;
+mod safe;
 mod seek;
 mod system;
 mod update;
@@ -151,10 +152,13 @@ enum Action {
     /// Cierra la lista de sugerencias sin tocar lo demás.
     Unlist,
     Notice(String),
+    /// Lleva una pestaña a la versión segura o limpia de lo que iba a abrir.
+    Reroute(usize, String),
     Progress,
     DownOpen(usize),
     DownFolder(usize),
     DownCancel(usize),
+    DownDrop(usize),
     DownClear,
     OwnList,
     Translate(usize),
@@ -426,13 +430,13 @@ impl App {
     unsafe fn in_front(&self) -> bool {
         self.smoke || cfg!(feature = "probe") || GetForegroundWindow() == self.win.0
     }
-    /// Aviso breve dentro de la ventana. Desaparece solo.
+    /// Aviso breve dentro de la ventana. Desaparece solo. Con otra aplicación delante, espera a volver.
     unsafe fn notify(&self, s: &str) {
         let hwnd = self.win.0;
-        if IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 {
+        if self.in_front() && IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 {
             pop::toast(hwnd, s);
         } else {
-            self.alert(s);
+            pop::later(s);
         }
     }
     /// Mensaje que espera respuesta: errores graves y la ayuda.
@@ -622,7 +626,7 @@ impl App {
             return;
         }
         if self.panel == 4 {
-            down::icons();
+            down::logos();
         }
         ShowWindow(self.edit, SW_SHOWNA);
         let home = t.view.is_none();
@@ -688,6 +692,7 @@ impl App {
             s.theme = theme;
             s.body = body;
             s.rows.clear();
+            (s.list, s.rail, s.room) = (None, None, 0);
             s.looks.clear();
             s.progress = t.loading;
             s.down = down::progress();
@@ -1040,10 +1045,17 @@ impl App {
             engine::video_mode(v, !self.on("full_video"), ultra, cap);
         }
     }
+    fn shield(&self) {
+        let f = &self.filter;
+        f.on.set(self.on("ads"));
+        f.https.set(!self.on("no_https"));
+        f.clean.set(!self.on("no_clean"));
+        f.signal.set(!self.on("no_gpc"));
+    }
     /// Aplica a las páginas abiertas las preferencias que dependen del motor.
     unsafe fn taste(&self) {
-        for v in self.tabs.iter().filter_map(|t| t.view.as_ref()) {
-            let _ = engine::taste(v, self.num("scheme"), self.num("track") == 1, self.config["folder"].as_str());
+        for (t, v) in self.tabs.iter().filter_map(|t| Some((t, t.view.as_ref()?))) {
+            let _ = engine::taste(v, self.num("scheme"), self.num("track") == 1 || t.private, self.config["folder"].as_str());
         }
     }
     /// Olvida las páginas visitadas. Los favoritos conservan su nombre.
@@ -1181,12 +1193,12 @@ impl App {
             drop(warm);
             if let Ok(v) = v {
                 engine::passwords(&v, keep && !t.private);
-                let _ = engine::taste(&v, taste.0, taste.1, taste.2.as_deref());
+                let _ = engine::taste(&v, taste.0, taste.1 || t.private, taste.2.as_deref());
                 if engine::attach(&v, id, self.filter.clone()).is_ok()
                     && match &popup {
                         // La carga la dirige la página que la abrió.
                         Some(p) => p.accept(&v).is_ok(),
-                        None => v.load_url(&t.url).is_ok(),
+                        None => v.load_url(&safe::plan(id, &t.url, &self.filter, false)).is_ok(),
                     }
                 {
                     t.view = Some(Rc::new(v))
@@ -1371,15 +1383,15 @@ impl App {
  Import(path)=>{self.import(&path)},
  Install=>{self.install()},
  MakeDefault=>{self.notify(if system::make_default(){"Elige RIFT en la ventana de Windows que se acaba de abrir."}else{"Windows no ha dejado registrar RIFT como navegador."})},
- Go(s)=>{if !s.trim().is_empty(){SetWindowTextW(self.search,wide("").as_ptr());let u=address(&s);let t=&mut self.tabs[i];if let Some(v)=&t.view{if v.load_url(&u).is_err(){self.notify("Dirección no válida.");return true}}else{t.url=u}focus=true}},
+ Go(s)=>{if !s.trim().is_empty(){SetWindowTextW(self.search,wide("").as_ptr());let u=address(&s);let t=&mut self.tabs[i];if let Some(v)=&t.view{if v.load_url(&safe::plan(t.id,&u,&self.filter,false)).is_err(){self.notify("Dirección no válida.");return true}}else{t.url=u}focus=true}},
  Back|Forward|Reload=>{if let Some(v)=&self.tabs[i].view{let _=match a{Back=>v.go_back(),Forward=>v.go_forward(),_=>v.reload()};}},
  Pin=>{self.pinned=!self.pinned;SetWindowPos(hwnd,if self.pinned{HWND_TOPMOST}else{HWND_NOTOPMOST},0,0,0,0,SWP_NOMOVE|SWP_NOSIZE);},
  Game=>{if self.on("auto")&&self.meter.playing{self.config["auto"]=json!(false);self.manual=false;self.save();self.notify("Detección automática desactivada. Puedes volver a activarla en Ajustes.")}else{self.manual=!self.manual}},
  Protect=>self.tabs[i].protected=!self.tabs[i].protected,
  Section(n)=>{self.section.set(n);self.scroll.set(0);anim::turn(hwnd);self.layout();return true},
  Settings=>{self.panel=if self.panel==3{0}else{3};self.scroll.set(0)},
- Scroll(d)=>{if matches!(self.panel,2..=4){self.scroll.set(self.scroll.get().saturating_add_signed(d as isize));self.layout();}return true},
- Toggle(k)=>{self.query.clear();self.config[k]=json!(!self.on(k));self.filter.on.set(self.on("ads"));anim::STILL.store(self.on("no_anim"),std::sync::atomic::Ordering::Relaxed);if k=="hush"{self.manage_views()}if k=="no_pass"{for t in &self.tabs{if let Some(v)=&t.view{engine::passwords(v,!self.on(k)&&!t.private)}}}if k=="full_video"||k=="ultra"{for t in &self.tabs{self.tune(t,false)}if let Some(m)=&self.mini{self.tune(&m.tab,true)}}self.save();},
+ Scroll(d)=>{if matches!(self.panel,2..=4){let from=self.scroll.get() as i32;self.scroll.set(self.scroll.get().saturating_add_signed(d as isize));if self.panel>2{let (max,step)=SCENE.with_borrow(|s|(s.room,s.step));self.scroll.set(self.scroll.get().min(max));let by=self.scroll.get() as i32-from;if by==0{return true}anim::roll(hwnd,by*step);}self.layout();}return true},
+ Toggle(k)=>{self.query.clear();self.config[k]=json!(!self.on(k));self.shield();anim::STILL.store(self.on("no_anim"),std::sync::atomic::Ordering::Relaxed);if k=="hush"{self.manage_views()}if k=="no_pass"{for t in &self.tabs{if let Some(v)=&t.view{engine::passwords(v,!self.on(k)&&!t.private)}}}if k=="full_video"||k=="ultra"{for t in &self.tabs{self.tune(t,false)}if let Some(m)=&self.mini{self.tune(&m.tab,true)}}self.save();},
  Set(k,n)=>{if k=="wall"&&n==2&&!self.root.join("fondo.png").exists(){self.notify(&lang::fill("Guarda una imagen PNG en {} y vuelve a elegir esta opción.",&[&self.root.join("fondo.png").to_string_lossy()]));return true}
  self.config[k]=json!(n);if k=="engine"{seek::set(n)}if k=="scheme"||k=="track"{self.taste()}if k=="lang"&&lang::set(n){for f in[self.edit,self.search]{InvalidateRect(f,null_mut(),1);}}if k=="theme"{self.config["wall"]=json!(0);self.config["accent"]=Value::Null}if matches!(k,"wall"|"theme"|"accent")&&self.tabs[i].view.is_none(){self.background()}self.save();},
  Favorite=>{let u=&self.tabs[i].url;if allowed(u){remember(&mut self.config,"favorites",u,true);self.save();}else{queue(Library(true))}},
@@ -1392,11 +1404,13 @@ impl App {
  AllTabs=>{menu(hwnd,self.tabs.iter().enumerate().map(|(n,t)|(format!("{}  {}",n+1,if t.title.is_empty(){if t.url.is_empty(){"Nueva pestaña"}else{&t.url}}else{&t.title}),Select(n))).collect());return true},
  Clear=>{if ask::confirm(hwnd,"¿Borrar las direcciones del historial de RIFT?","Borrar historial…"){self.forget();}},
  Downloads=>{self.scroll.set(0);self.panel=if self.panel==4{0}else{4};self.query.clear()},
+ Reroute(id,s)=>{if let Some(v)=self.tabs.iter().chain(self.mini.iter().map(|m|&m.tab)).find(|t|t.id==id).and_then(|t|t.view.as_ref()){let _=v.load_url(&s);}return true},
  Notice(s)=>{if self.in_front()&&IsWindowVisible(hwnd)!=0&&IsIconic(hwnd)==0{pop::toast(hwnd,&s)}return true},
  Progress=>{if self.panel==4{self.layout()}else{SCENE.with_borrow_mut(|s|{s.down=down::progress();for l in &s.labels{if matches!(l.5,Downloads){InvalidateRect(hwnd,&l.0,0);}}});}return true},
  DownOpen(n)=>{self.down_open(n);return true},
  DownFolder(n)=>{self.down_folder(n);return true},
  DownCancel(n)=>{self.down_cancel(n)},
+ DownDrop(n)=>{self.down_drop(n);self.keep_downloads()},
  DownClear=>{self.down_clear();self.keep_downloads();self.settle()},
  // La dirección solo sale del equipo al elegir la opción del menú.
  Translate(id)=>{if let Some(u)=self.tabs.iter().find(|t|t.id==id).and_then(|t|translated(&t.url)){queue(Link(id,u))}return true},
@@ -1593,6 +1607,8 @@ fn main() {
         } else {
             format!("{BROWSER_ARGS} --lang={}", lang::code())
         };
+        let hide = !config["no_rtc"].as_bool().unwrap_or(false);
+        let args = args + if hide { safe::HIDE } else { "" };
         let mut app = App {
             args,
             leaving: vec![],
@@ -1635,7 +1651,7 @@ fn main() {
             shown: Cell::default(),
             warm: None,
         };
-        app.filter.on.set(app.on("ads"));
+        app.shield();
         let _ = app.filter.list.set(block::domains(
             &fs::read_to_string(app.root.join("bloqueo.txt")).unwrap_or_default(),
         ));
@@ -1836,6 +1852,7 @@ fn main() {
         }
         app.end_session();
         down::clear();
+            safe::clear();
         let ready = app.ready.take().filter(|_| !app.on("no_update"));
         drop(app);
         DestroyWindow(hwnd);

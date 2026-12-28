@@ -163,14 +163,14 @@ impl Picture {
         c.free();
         Some((h, p))
     }
-    pub unsafe fn draw(&self, dc: HDC, x: i32, y: i32, size: i32) {
+    pub unsafe fn draw(&self, dc: HDC, x: f32, y: f32, size: f32) {
         let mut g = null_mut();
         if self.2 {
-            round(dc, rect(x - 2, y - 2, size + 4, size + 4), 4., 0xe9e9ee, None);
+            form(dc, (x - 2., y - 2., size + 4., size + 4.), 4., 0xffe9e9ee, None, None);
         }
         if !self.0.is_null() && GdipCreateFromHDC(dc, &mut g) == 0 {
             GdipSetInterpolationMode(g, InterpolationModeHighQualityBicubic);
-            GdipDrawImageRectI(g, self.0, x, y, size, size);
+            GdipDrawImageRect(g, self.0, x, y, size, size);
             GdipDeleteGraphics(g);
         }
     }
@@ -311,6 +311,18 @@ pub unsafe fn shape(
     bottom: Option<u32>,
     edge: Option<u32>,
 ) {
+    let (x, y) = (r.left as f32, r.top as f32);
+    form(dc, (x, y, r.right as f32 - x, r.bottom as f32 - y), radius, top, bottom, edge)
+}
+/// Como `shape`, con posición y tamaño entre píxeles: así lo que se mueve no va a saltos.
+pub unsafe fn form(
+    dc: HDC,
+    (x, y, w, h): (f32, f32, f32, f32),
+    radius: f32,
+    top: u32,
+    bottom: Option<u32>,
+    edge: Option<u32>,
+) {
     let mut g = null_mut();
     if GdipCreateFromHDC(dc, &mut g) != 0 {
         return;
@@ -323,9 +335,8 @@ pub unsafe fn shape(
         GdipSetPixelOffsetMode(g, PixelOffsetModeHalf);
         0.
     };
-    let (x, y) = (r.left as f32, r.top as f32);
-    let w = (r.right - r.left) as f32 - inset;
-    let h = (r.bottom - r.top) as f32 - inset;
+    let area = rect(x as i32, y as i32, w.ceil() as i32, h.ceil() as i32);
+    let (w, h) = (w - inset, h - inset);
     let d = (radius * 2.).min(w).min(h);
     let mut path = null_mut();
     if w > 0. && h > 0. && GdipCreatePath(FillModeWinding, &mut path) == 0 {
@@ -336,7 +347,7 @@ pub unsafe fn shape(
         GdipClosePathFigure(path);
         let mut brush = null_mut();
         if let Some(end) = bottom {
-            let b = gradient(r, top, end);
+            let b = gradient(area, top, end);
             GdipFillPath(g, b.cast(), path);
             GdipDeleteBrush(b.cast());
         } else if GdipCreateSolidFill(top, &mut brush) == 0 {
@@ -384,10 +395,15 @@ fn mixes_colors() {
     assert_eq!(mix(0x102030, 0xffffff, 100), 0xffffff);
     assert_eq!(mix(0, 0x640064, 50), 0x320032);
 }
-pub unsafe fn switch(dc: HDC, x: i32, y: i32, on: bool, color: u32) {
-    round(dc, rect(x, y, 36, 19), 9.5, if on { color } else { 0x53535a }, None);
-    let knob = if on && luma(color) > 180 { 0x101010 } else { 0xffffff };
-    round(dc, rect(x + if on { 19 } else { 3 }, y + 3, 13, 13), 6.5, knob, None);
+/// Interruptor. `on` va de 0 a 1 mientras cambia.
+pub unsafe fn switch(dc: HDC, x: i32, y: i32, on: f32, color: u32) {
+    let n = (on * 100.) as u32;
+    round(dc, rect(x, y, 36, 19), 9.5, mix(0x53535a, color, n), None);
+    let knob = mix(0xffffff, if luma(color) > 180 { 0x101010 } else { 0xffffff }, n);
+    // Se estira un poco a mitad de camino.
+    let wide = 13. + 4. * (on * (1. - on) * 4.);
+    let left = x as f32 + 3. + on * 17. - (wide - 13.) * on;
+    form(dc, (left, y as f32 + 3., wide, 13.), 6.5, 0xff000000 | knob, None, None);
 }
 pub unsafe fn assets(root: &std::path::Path) {
     let dir = root.join("design05");

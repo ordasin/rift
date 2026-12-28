@@ -200,17 +200,60 @@ pub unsafe fn passwords(v: &WebView, on: bool) {
         let _ = s.SetIsPasswordAutosaveEnabled(on);
     }
 }
-/// Borra las contraseñas guardadas. Avisa al terminar.
-pub unsafe fn forget_passwords(v: &WebView) -> windows::core::Result<()> {
+/// Borra del perfil las contraseñas o, si no, las cookies, la caché y los datos de las webs. Avisa al terminar.
+pub unsafe fn forget(v: &WebView, passwords: bool) -> windows::core::Result<()> {
     let profile = v.webview().cast::<ICoreWebView2_13>()?.Profile()?.cast::<ICoreWebView2Profile2>()?;
+    let (what, good, bad) = if passwords {
+        (COREWEBVIEW2_BROWSING_DATA_KINDS_PASSWORD_AUTOSAVE, "Contraseñas borradas.", "No se pudieron borrar las contraseñas.")
+    } else {
+        let all = COREWEBVIEW2_BROWSING_DATA_KINDS_ALL_SITE.0 | COREWEBVIEW2_BROWSING_DATA_KINDS_DISK_CACHE.0;
+        (COREWEBVIEW2_BROWSING_DATA_KINDS(all), "Cookies y caché borradas.", "No se pudieron borrar las cookies.")
+    };
     profile.ClearBrowsingData(
-        COREWEBVIEW2_BROWSING_DATA_KINDS_PASSWORD_AUTOSAVE,
-        &ClearBrowsingDataCompletedHandler::create(Box::new(|r| {
-            let text = if r.is_ok() { "Contraseñas borradas." } else { "No se pudieron borrar las contraseñas." };
-            queue(Action::Notice(text.into()));
+        what,
+        &ClearBrowsingDataCompletedHandler::create(Box::new(move |r| {
+            queue(Action::Notice(if r.is_ok() { good } else { bad }.into()));
             Ok(())
         })),
     )
+}
+/// Preferencias que el motor aplica a todas las páginas de un perfil.
+pub unsafe fn taste(v: &WebView, scheme: usize, strict: bool, folder: Option<&str>) -> windows::core::Result<()> {
+    let p = v.webview().cast::<ICoreWebView2_13>()?.Profile()?;
+    p.SetPreferredColorScheme(match scheme {
+        1 => COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT,
+        2 => COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK,
+        _ => COREWEBVIEW2_PREFERRED_COLOR_SCHEME_AUTO,
+    })?;
+    if let Some(f) = folder {
+        let f = wide(f);
+        // Puede estar en un disco que hoy no está conectado.
+        let _ = p.SetDefaultDownloadFolderPath(windows::core::PCWSTR(f.as_ptr()));
+    }
+    let p = p.cast::<ICoreWebView2Profile3>()?;
+    p.SetPreferredTrackingPreventionLevel(if strict {
+        COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_STRICT
+    } else {
+        COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BALANCED
+    })?;
+    #[cfg(feature = "probe")]
+    {
+        let mut now = Default::default();
+        p.PreferredTrackingPreventionLevel(&mut now)?;
+        eprintln!("rastreo {}", now.0);
+    }
+    Ok(())
+}
+pub unsafe fn mute(v: &WebView, on: bool) {
+    if let Ok(w8) = v.webview().cast::<ICoreWebView2_8>() {
+        let _ = w8.SetIsMuted(on);
+        #[cfg(feature = "probe")]
+        {
+            let mut now = Default::default();
+            let _ = w8.IsMuted(&mut now);
+            eprintln!("silencio {}", now.as_bool());
+        }
+    }
 }
 /// Pide una imagen de la página. Se reduce en otro hilo y llega a la ventana como `SHOT`.
 pub unsafe fn snapshot(v: &WebView, hwnd: HWND, id: usize) {

@@ -170,6 +170,8 @@ enum Action {
     /// Una página ha cambiado de tamaño.
     Zoomed(usize, usize),
     ForgetPasswords,
+    ForgetSites,
+    DownPlace,
     /// De un sitio a otro de la barra.
     TabMove(usize, usize),
     Snap,
@@ -339,6 +341,8 @@ struct App {
     config: Value,
     filter: Rc<engine::Filter>,
     meter: perf::Meter,
+    /// Las pestañas están en silencio por la partida.
+    hushed: bool,
     manual: bool,
     pinned: bool,
     extra: Vec<String>,
@@ -636,9 +640,9 @@ impl App {
         let video = engine::watch(&t.url);
         let floating = self.mini.is_some();
         let right = if home {
-            104
+            126
         } else {
-            165
+            205
         } + if video && w >= 930 { 78 } else { 0 }
             + if video || floating { 76 } else { 0 };
         let addr = w - 168 - right;
@@ -689,8 +693,8 @@ impl App {
             s.samples.clone_from(&self.meter.samples);
             s.gauges = Some(self.meter.gauges());
             s.add(rect(13, 10, 31, 24), "", -20, white, 0, Home);
-            let meter = self.on("meter") && w > 858;
-            let end = w - if meter { 474 } else { 332 };
+            let meter = self.on("meter") && w > 760;
+            let end = w - if meter { 354 } else { 192 };
             let pins = self.tabs.iter().take_while(|t| t.fixed).count();
             let mut x = 56;
             for (n, tab) in self.tabs.iter().enumerate().take(pins) {
@@ -714,7 +718,7 @@ impl App {
             self.strip(s, x, end, (white, muted), theme);
             if meter {
                 s.add(
-                    rect(w - 458, 4, 183, 36),
+                    rect(w - 338, 5, 194, 34),
                     &self.meter.text,
                     13,
                     white,
@@ -722,25 +726,8 @@ impl App {
                     Panel(1),
                 )
             } else {
-                s.add(rect(w - 315, 5, 36, 35), "", 16, white, 0, Panel(1))
+                s.add(rect(w - 176, 5, 36, 35), "", 16, white, 0, Panel(1))
             }
-            s.add(
-                rect(w - 271, 6, 124, 32),
-                if self.gaming() {
-                    if self.manual {
-                        "Gaming"
-                    } else {
-                        "Auto"
-                    }
-                } else {
-                    "Gaming"
-                },
-                14,
-                white,
-                0,
-                Game,
-            );
-            s.gaming = self.gaming();
             for (i, (label, a)) in [
                 ("", Minimize),
                 (
@@ -797,6 +784,12 @@ impl App {
                 x += 35;
             }
             s.add(rect(x, 51, 39, 37), "", 19, white, 0, Downloads);
+            x += 40;
+            s.gaming = self.gaming();
+            // Encendido, el botón entero toma el color del tema.
+            let ink = if design::luma(color) > 150 { 0x101012 } else { 0xffffff };
+            let (fg, back) = if s.gaming { (ink, color) } else { (white, 0) };
+            s.add(rect(x, 52, 38, 35), "\u{e7fc}", 19, fg, back, Game);
             x += 40;
             if video || floating {
                 s.add(
@@ -1046,8 +1039,37 @@ impl App {
             engine::video_mode(v, !self.on("full_video"), ultra, cap);
         }
     }
+    /// Aplica a las páginas abiertas las preferencias que dependen del motor.
+    unsafe fn taste(&self) {
+        for v in self.tabs.iter().filter_map(|t| t.view.as_ref()) {
+            let _ = engine::taste(v, self.num("scheme"), self.num("track") == 1, self.config["folder"].as_str());
+        }
+    }
+    /// Olvida las páginas visitadas. Los favoritos conservan su nombre.
+    unsafe fn forget(&mut self) {
+        self.config["history"] = json!([]);
+        self.closed.clear();
+        let keep = entries(&self.config, "favorites");
+        if let Some(t) = self.config["titles"].as_object_mut() {
+            t.retain(|u, _| keep.contains(u))
+        }
+        let _ = fs::remove_dir_all(self.root.join("vistas"));
+        self.save();
+    }
     unsafe fn manage_views(&mut self) {
         let gaming = self.gaming();
+        // El vídeo flotante sigue sonando: está ahí para verlo mientras se juega.
+        let hush = gaming && self.on("hush");
+        if hush || self.hushed {
+            self.hushed = hush;
+            for v in self.tabs.iter().filter_map(|t| t.view.as_ref()) {
+                engine::mute(v, hush);
+            }
+            // Pudo salir de una pestaña que ya estaba en silencio.
+            if let Some(v) = self.mini.as_ref().and_then(|m| m.tab.view.as_ref()) {
+                engine::mute(v, false);
+            }
+        }
         let idle = self.num("idle").min(1440) as u64;
         let hib = self.num("hib").min(1440) as u64;
         let active = self.active;
@@ -1094,6 +1116,7 @@ impl App {
     unsafe fn open_or_focus(&mut self, focus: bool) {
         let theme = self.num("theme").min(design::LAST);
         let keep = !self.on("no_pass");
+        let taste = (self.num("scheme"), self.num("track") == 1, self.config["folder"].as_str().map(str::to_owned));
         let t = &mut self.tabs[self.active];
         let mut failed = false;
         if !t.url.is_empty() && t.view.is_none() {
@@ -1157,6 +1180,7 @@ impl App {
             drop(warm);
             if let Ok(v) = v {
                 engine::passwords(&v, keep && !t.private);
+                let _ = engine::taste(&v, taste.0, taste.1, taste.2.as_deref());
                 if engine::attach(&v, id, self.filter.clone()).is_ok()
                     && match &popup {
                         // La carga la dirige la página que la abrió.
@@ -1262,7 +1286,7 @@ impl App {
  if !self.query.is_empty(){queue(Warm);self.suggest()}
  return true},
  Unlist=>{if !self.query.is_empty(){self.query.clear();self.layout()}return true},
- Quit=>{if self.mini.is_some(){ShowWindow(hwnd,SW_MINIMIZE);return true}return down::progress().is_some()&&!ask::confirm(hwnd,"Hay descargas en curso y se interrumpirán. ¿Cerrar RIFT?","Aceptar")},
+ Quit=>{if self.mini.is_some(){ShowWindow(hwnd,SW_MINIMIZE);return true}if down::progress().is_some(){return !ask::confirm(hwnd,"Hay descargas en curso y se interrumpirán. ¿Cerrar RIFT?","Aceptar")}let open=self.tabs.iter().filter(|t|!t.fixed).count();return self.on("ask_close")&&open>1&&!ask::confirm(hwnd,&lang::fill("¿Cerrar RIFT con {} pestañas abiertas?",&[&open.to_string()]),"Aceptar")},
  Float=>{self.pop_out();if let Some(m)=&self.mini{self.tune(&m.tab,true)}},
  Dock=>{let back=self.mini.is_some();self.dock();if back&&self.mini.is_none(){self.order_tabs();self.tune(&self.tabs[self.active],false);self.save();}focus=true},
  Ghost=>{if self.mini.is_none(){return true}if !mini::set_ghost(!mini::ghost(),self.alpha()){self.notify("Otra aplicación usa Ctrl + Alt + G. RIFT Ghost necesita ese atajo para poder desactivarse.")}self.layout();return true},
@@ -1303,8 +1327,8 @@ impl App {
  if self.panel==1{
  SCENE.with_borrow_mut(|s|{s.samples.clone_from(&self.meter.samples);let body=s.body;for (i,l) in s.labels.iter().enumerate(){if let Some(Some(settings::Side::Value(v)))=s.rows.get_mut(&i){if l.1==tr("Memoria"){*v=format!("{} MiB",self.meter.private>>20)}else if l.1==tr("Procesador"){*v=format!("{:.1} %",self.meter.cpu)}}}
  InvalidateRect(hwnd,&rect(body,BAR,s.width-body,s.height-BAR),0);});}
- SCENE.with_borrow_mut(|s|{s.gauges=Some(self.meter.gauges());for (r,v,_,_,_,act) in &mut s.labels{
- if matches!(act,Clock){let(time,date)=design::now();let next=if r.top==BAR+21{time}else{date};if next!=*v{*v=next;InvalidateRect(hwnd,r,0);}} if r.top==4&&matches!(act,Panel(1))&&r.right-r.left>100&&v!=&self.meter.text{v.clone_from(&self.meter.text);InvalidateRect(hwnd,r,0);}
+ SCENE.with_borrow_mut(|s|{s.gauges=Some(self.meter.gauges());s.samples.clone_from(&self.meter.samples);for (r,v,_,_,_,act) in &mut s.labels{
+ if matches!(act,Clock){let(time,date)=design::now();let next=if r.top==BAR+21{time}else{date};if next!=*v{*v=next;InvalidateRect(hwnd,r,0);}} if r.top==5&&matches!(act,Panel(1))&&r.right-r.left>100{v.clone_from(&self.meter.text);InvalidateRect(hwnd,r,0);}
  }});
  return true},
  New=>{self.active=self.tabs.len();self.tabs.push(Tab::default());focus=true},
@@ -1333,8 +1357,11 @@ impl App {
  Shot(id,pic)=>{if let Some(n)=self.tabs.iter().position(|t|t.id==id){self.tabs[n].shot=Some((pic,Instant::now()));if pop::shown(pop::CARD)&&ui::over_tab()==Some(n){self.peek(n)}}return true},
  GroupMenu(n)=>{self.group_menu(n);return true},
  a@(GroupNew(_)|GroupAdd(..)|GroupOut(_)|GroupFold(_)|GroupName(_)|GroupTint(..)|GroupFree(_)|GroupClose(_))=>self.group_edit(a),
+ ForgetSites=>{let Some(v)=self.tabs.iter().filter(|t|!t.private).find_map(|t|t.view.clone())else{self.notify("Abre primero una página.");return true};
+ if ask::confirm(hwnd,"¿Borrar las cookies y la caché? Se cerrará tu sesión en todas las webs.","Borrar")&&engine::forget(&v,false).is_err(){self.notify("No se pudieron borrar las cookies.")}return true},
+ DownPlace=>{if let Some(f)=design::folder(hwnd){self.config["folder"]=json!(f);self.taste();self.save();}},
  ForgetPasswords=>{let Some(v)=self.tabs.iter().filter(|t|!t.private).find_map(|t|t.view.clone())else{self.notify("Abre primero una página.");return true};
- if ask::confirm(hwnd,"¿Borrar todas las contraseñas guardadas en RIFT?","Borrar contraseñas…")&&engine::forget_passwords(&v).is_err(){self.notify("No se pudieron borrar las contraseñas.")}return true},
+ if ask::confirm(hwnd,"¿Borrar todas las contraseñas guardadas en RIFT?","Borrar contraseñas…")&&engine::forget(&v,true).is_err(){self.notify("No se pudieron borrar las contraseñas.")}return true},
  NewPrivate=>{self.active=self.tabs.len();self.tabs.push(Tab{private:true,..Default::default()});focus=true},
  NewMenu=>{menu(hwnd,vec![("Nueva pestaña".into(),New),("Nueva pestaña privada".into(),NewPrivate),("Reabrir pestaña cerrada".into(),if self.closed.is_empty(){NoneOp}else{Reopen})]);return true},
  Reopen=>{let Some((url,title))=self.closed.pop()else{self.notify("No hay pestañas cerradas en esta sesión.");return true};self.active=self.tabs.len();self.tabs.push(Tab{url,title,..Default::default()});focus=true},
@@ -1351,9 +1378,9 @@ impl App {
  Section(n)=>{self.section.set(n);self.scroll.set(0);anim::turn(hwnd);self.layout();return true},
  Settings=>{self.panel=if self.panel==3{0}else{3};self.scroll.set(0)},
  Scroll(d)=>{if matches!(self.panel,2..=4){self.scroll.set(self.scroll.get().saturating_add_signed(d as isize));self.layout();}return true},
- Toggle(k)=>{self.query.clear();self.config[k]=json!(!self.on(k));self.filter.on.set(self.on("ads"));if k=="no_pass"{for t in &self.tabs{if let Some(v)=&t.view{engine::passwords(v,!self.on(k)&&!t.private)}}}if k=="full_video"||k=="ultra"{for t in &self.tabs{self.tune(t,false)}if let Some(m)=&self.mini{self.tune(&m.tab,true)}}self.save();},
+ Toggle(k)=>{self.query.clear();self.config[k]=json!(!self.on(k));self.filter.on.set(self.on("ads"));anim::STILL.store(self.on("no_anim"),std::sync::atomic::Ordering::Relaxed);if k=="hush"{self.manage_views()}if k=="no_pass"{for t in &self.tabs{if let Some(v)=&t.view{engine::passwords(v,!self.on(k)&&!t.private)}}}if k=="full_video"||k=="ultra"{for t in &self.tabs{self.tune(t,false)}if let Some(m)=&self.mini{self.tune(&m.tab,true)}}self.save();},
  Set(k,n)=>{if k=="wall"&&n==2&&!self.root.join("fondo.png").exists(){self.notify(&lang::fill("Guarda una imagen PNG en {} y vuelve a elegir esta opción.",&[&self.root.join("fondo.png").to_string_lossy()]));return true}
- self.config[k]=json!(n);if k=="engine"{seek::set(n)}if k=="lang"&&lang::set(n){for f in[self.edit,self.search]{InvalidateRect(f,null_mut(),1);}}if k=="theme"{self.config["wall"]=json!(0);self.config["accent"]=Value::Null}if matches!(k,"wall"|"theme"|"accent")&&self.tabs[i].view.is_none(){self.background()}self.save();},
+ self.config[k]=json!(n);if k=="engine"{seek::set(n)}if k=="scheme"||k=="track"{self.taste()}if k=="lang"&&lang::set(n){for f in[self.edit,self.search]{InvalidateRect(f,null_mut(),1);}}if k=="theme"{self.config["wall"]=json!(0);self.config["accent"]=Value::Null}if matches!(k,"wall"|"theme"|"accent")&&self.tabs[i].view.is_none(){self.background()}self.save();},
  Favorite=>{let u=&self.tabs[i].url;if allowed(u){remember(&mut self.config,"favorites",u,true);self.save();}else{queue(Library(true))}},
  Library(fav)=>{
  let key=if fav{"favorites"}else{"history"};let mut items=vec![(tr(if fav{"Favoritos"}else{"Historial"}).to_uppercase(),NoneOp)];
@@ -1362,7 +1389,7 @@ impl App {
  if !fav{items.push(("Borrar historial…".into(),Clear))}
  menu(hwnd,items);return true},
  AllTabs=>{menu(hwnd,self.tabs.iter().enumerate().map(|(n,t)|(format!("{}  {}",n+1,if t.title.is_empty(){if t.url.is_empty(){"Nueva pestaña"}else{&t.url}}else{&t.title}),Select(n))).collect());return true},
- Clear=>{if ask::confirm(hwnd,"¿Borrar las direcciones del historial de RIFT?","Borrar historial…"){self.config["history"]=json!([]);self.closed.clear();let keep=entries(&self.config,"favorites");if let Some(t)=self.config["titles"].as_object_mut(){t.retain(|u,_|keep.contains(u))}self.save();}},
+ Clear=>{if ask::confirm(hwnd,"¿Borrar las direcciones del historial de RIFT?","Borrar historial…"){self.forget();}},
  Downloads=>{self.scroll.set(0);self.panel=if self.panel==4{0}else{4};self.query.clear()},
  Notice(s)=>{if self.in_front()&&IsWindowVisible(hwnd)!=0&&IsIconic(hwnd)==0{pop::toast(hwnd,&s)}return true},
  Progress=>{if self.panel==4{self.layout()}else{SCENE.with_borrow_mut(|s|{s.down=down::progress();for l in &s.labels{if matches!(l.5,Downloads){InvalidateRect(hwnd,&l.0,0);}}});}return true},
@@ -1591,6 +1618,7 @@ fn main() {
             root,
             config,
             meter: Default::default(),
+            hushed: false,
             manual: false,
             pinned: false,
             extra,
@@ -1624,6 +1652,11 @@ fn main() {
             queue(External(u));
         }
         app.background();
+        anim::STILL.store(app.on("no_anim"), std::sync::atomic::Ordering::Relaxed);
+        // Si Windows se apagó con RIFT abierto, quedó pendiente.
+        if app.on("wipe") && app.lock.is_some() {
+            app.forget();
+        }
         app.meter.sample(&app.extra);
         app.sync(true);
         let show = if smoke {
@@ -1794,6 +1827,10 @@ fn main() {
         }
         pop::hide(pop::LIST);
         app.settle();
+        app.keep_shots();
+        if app.on("wipe") && app.lock.is_some() {
+            app.forget();
+        }
         app.end_session();
         down::clear();
         let ready = app.ready.take().filter(|_| !app.on("no_update"));

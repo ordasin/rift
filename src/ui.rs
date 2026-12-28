@@ -46,7 +46,7 @@ fn tip(a: &Action) -> Option<&'static str> {
         Favorite => "Añadir o quitar favorito · Ctrl + D",
         Protect => "Mantener activa esta pestaña",
         Pin => "Mantener la ventana encima",
-        Game => "Suspender pestañas inactivas",
+        Game => "Modo Gaming",
         Boost => "Activar Gaming, hibernar pestañas y minimizar",
         Hibernate => "Descargar pestañas inactivas de la memoria",
         Suspend => "Pausar pestañas inactivas",
@@ -63,6 +63,8 @@ fn tip(a: &Action) -> Option<&'static str> {
     })
 }
 /// El ratón lleva un momento quieto sobre un botón de la barra.
+/// Reloj de lo que aparece al dejar el ratón encima de algo.
+const HOVER: usize = 79;
 unsafe fn show_tip(hwnd: HWND) {
     if let Some(n) = over_tab() {
         queue(Peek(n));
@@ -205,6 +207,11 @@ unsafe fn hover(hwnd: HWND, next: Option<usize>) {
     if prev == next {
         return;
     }
+    // La espera cuenta desde que se entra: un ratón nunca está quieto del todo.
+    match next {
+        Some(_) => SetTimer(hwnd, HOVER, 400, None),
+        None => KillTimer(hwnd, HOVER) as usize,
+    };
     SCENE.with_borrow(|s| {
         for i in [prev, next].into_iter().flatten() {
             if let Some(row) = s.labels.get(i) {
@@ -254,6 +261,8 @@ pub struct Look {
     /// Cabecera de una sección de ajustes.
     pub banner: bool,
     pub icon: &'static str,
+    /// Color propio de su sección de ajustes.
+    pub tint: Option<u32>,
     pub pic: Option<Rc<design::Picture>>,
     /// Lado de esa imagen, si no es el normal.
     pub big: i32,
@@ -530,37 +539,34 @@ fn cover_keeps_ratio() {
     assert_eq!(cover(1000, 1000, 500, 250), (1000, 500));
 }
 impl Scene {
-    /// Memoria y procesador: dos datos, cada uno con su barra. El color avisa si suben.
+    /// Memoria y procesador: el número y, detrás, su gráfica de los últimos minutos. El color avisa si suben.
     unsafe fn meter(
         &self,
         dc: HDC,
         r: RECT,
         g: &[perf::Gauge; 2],
-        over: bool,
+        heat: f32,
         fonts: &mut std::collections::HashMap<i32, HFONT>,
     ) {
-        let base = design::mix(design::BARS[self.theme], 0xffffff, if over { 14 } else { 6 });
-        design::round(dc, r, 12., base, None);
-        let half = (r.right - r.left) / 2;
-        for (n, (name, value, level, alert)) in g.iter().enumerate() {
-            let left = r.left + n as i32 * half;
+        for (n, (name, value, _, alert)) in g.iter().enumerate() {
+            let (at, size) = [(0, 104), (110, 84)][n];
+            let cell = rect(r.left + at, r.top, size, r.bottom - r.top);
             let color = [self.color, 0xffb52e, 0xff4a4a][*alert as usize];
-            let (cx, cy) = (left as f32 + 21., (r.top + r.bottom) as f32 / 2. + 1.);
-            design::gauge(dc, cx, cy, *level as f32, color, base, n == 1);
+            let base = design::mix(design::BARS[self.theme], 0xffffff, 6 + (heat * 7.) as u32);
+            design::round(dc, cell, 10., base, None);
+            design::spark(dc, cell, &self.samples, n == 0, color);
             let flags = DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX;
-            let mut a = rect(left + 41, r.top + 3, half - 42, 18);
-            let bold = *fonts.entry(-13).or_insert_with(|| font(-13));
-            let old = SelectObject(dc, bold);
-            SetTextColor(dc, rgb(if *alert > 0 { color } else { 0xf5f5fa }));
-            DrawTextW(dc, wide(value).as_ptr(), -1, &mut a, flags);
-            let mut a = rect(left + 41, r.top + 18, half - 42, 14);
-            let small = *fonts.entry(10).or_insert_with(|| font(10));
-            SelectObject(dc, small);
-            SetTextColor(dc, rgb(design::mix(0xa8a8b4, color, 30)));
+            let small = *fonts.entry(11).or_insert_with(|| font(11));
+            let bold = *fonts.entry(-14).or_insert_with(|| font(-14));
+            let mut a = rect(cell.left + 9, cell.top, size - 18, cell.bottom - cell.top);
+            let old = SelectObject(dc, small);
+            SetTextColor(dc, rgb(0xb4b4c0));
             DrawTextW(dc, wide(name).as_ptr(), -1, &mut a, flags);
+            SelectObject(dc, bold);
+            SetTextColor(dc, rgb(if *alert > 0 { design::mix(color, 0xffffff, 25) } else { 0xffffff }));
+            DrawTextW(dc, wide(value).as_ptr(), -1, &mut a, flags | DT_RIGHT);
             SelectObject(dc, old);
         }
-        fill(dc, rect(r.left + half, r.top + 10, 1, 16), design::mix(base, 0xffffff, 12));
     }
     /// Ajuste con icono en una placa de color, explicación y control a la derecha.
     #[allow(clippy::too_many_arguments)]
@@ -575,17 +581,29 @@ impl Scene {
         fonts: &mut std::collections::HashMap<i32, HFONT>,
     ) {
         let (_, name, size, fg, _, action) = &self.labels[i];
-        let accent = if matches!(action, Action::Clear) { 0xff6b6b } else { self.color };
+        let accent = if matches!(action, Action::Clear | Action::ForgetSites | Action::ForgetPasswords) { 0xff5a5a } else { look.tint.unwrap_or(self.color) };
         let side = if look.banner { 40 } else { 32 };
         let mid = (r.top + r.bottom) / 2;
         let mut b = rect(r.left + 12, mid - side / 2, side, side);
-        let plate = |n| 0xff000000 | design::mix(bg, accent, n);
         let glow = (heat * 22.) as u32;
-        design::shape(dc, b, if look.banner { 13. } else { 10. }, plate(44 + glow), Some(plate(20 + glow)), None);
+        if look.banner {
+            // El icono de la sección, enorme y casi transparente, asoma por la derecha.
+            let huge = glyphs(92);
+            let old = SelectObject(dc, huge);
+            let saved = SaveDC(dc);
+            IntersectClipRect(dc, r.left, r.top + 1, r.right - 2, r.bottom - 1);
+            SetTextColor(dc, rgb(design::mix(design::mix(design::TILE[self.theme], accent, 34), 0xffffff, 7)));
+            let mut b = rect(r.right - 112, r.top - 6, 100, 100);
+            DrawTextW(dc, wide(look.icon).as_ptr(), -1, &mut b, DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_CENTER);
+            RestoreDC(dc, saved);
+            SelectObject(dc, old);
+            DeleteObject(huge);
+        }
+        design::shape(dc, b, if look.banner { 13. } else { 10. }, 0xff000000 | design::mix(accent, 0xffffff, 10 + glow / 2), Some(0xff000000 | design::mix(accent, 0x000000, 34 - glow)), None);
         let icons = glyphs(if look.banner { 20 } else { 15 });
         let old = SelectObject(dc, icons);
         let flags = DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS;
-        SetTextColor(dc, rgb(design::mix(accent, 0xffffff, 62)));
+        SetTextColor(dc, 0xffffff);
         DrawTextW(dc, wide(look.icon).as_ptr(), -1, &mut b, flags | DT_CENTER);
         let mut end = r.right - 14;
         match self.rows.get(&i) {
@@ -630,7 +648,7 @@ impl Scene {
         DrawTextW(dc, wide(name).as_ptr(), -1, &mut b, flags);
         let f = *fonts.entry(12).or_insert_with(|| font(12));
         SelectObject(dc, f);
-        SetTextColor(dc, rgb(if look.banner { design::mix(self.color, 0xffffff, 68) } else { 0xa2a2ae }));
+        SetTextColor(dc, rgb(if look.banner { design::mix(accent, 0xffffff, 72) } else { 0xa2a2ae }));
         let mut b = rect(left, mid + 1, end - left, 17);
         DrawTextW(dc, wide(text).as_ptr(), -1, &mut b, flags);
         SelectObject(dc, old);
@@ -922,8 +940,8 @@ impl Scene {
                 SelectObject(dc, old);
                 continue;
             }
-            if let (Panel(1), Some(g), true) = (action, &self.gauges, r.top == 4 && r.right - r.left > 100) {
-                self.meter(dc, *r, g, over, &mut fonts);
+            if let (Panel(1), Some(g), true) = (action, &self.gauges, r.top == 5 && r.right - r.left > 100) {
+                self.meter(dc, *r, g, heat, &mut fonts);
                 continue;
             }
             let shortcut = look.tile;
@@ -944,7 +962,7 @@ impl Scene {
                 }
             } else if look.banner {
                 let solid = |c| 0xff000000 | c;
-                let low = design::mix(design::TILE[self.theme], self.color, 6);
+                let low = design::mix(design::TILE[self.theme], look.tint.unwrap_or(self.color), 10);
                 design::shape(dc, *r, 16., solid(*bg), Some(solid(low)), None);
             } else if look.glass && r.bottom - r.top > 300 {
                 self.draw_pane(dc, *r);
@@ -1121,14 +1139,6 @@ impl Scene {
                     }
                     None => {}
                 }
-            }
-            if matches!(action, Game) && r.top == 6 {
-                design::switch(dc, r.right - 42, r.top + 7, self.gaming, self.color);
-                area.right -= 39;
-                let (x, y) = (r.left as f32 + 14., (r.top + r.bottom) as f32 / 2.);
-                design::pad(dc, x, y, self.color, design::BARS[self.theme], self.gaming);
-                area.left = r.left + 29;
-                align = DT_LEFT;
             }
             DrawTextW(
                 dc,
@@ -1324,10 +1334,14 @@ pub unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             hover(hwnd, index);
             if index.is_some() {
                 SetCursor(LoadCursorW(null_mut(), IDC_HAND));
-                let mut track = TRACKMOUSEEVENT {cbSize:size_of::<TRACKMOUSEEVENT>() as u32,dwFlags:TME_LEAVE|TME_HOVER,hwndTrack:hwnd,dwHoverTime:450};
-TrackMouseEvent(&mut track);
+                let mut track = TRACKMOUSEEVENT {cbSize:size_of::<TRACKMOUSEEVENT>() as u32,dwFlags:TME_LEAVE,hwndTrack:hwnd,dwHoverTime:0};
+// La variante de prueba simula el ratón: el de verdad está en otro sitio.
+                if !cfg!(feature = "probe") {
+                    TrackMouseEvent(&mut track);
+                }
             }
             if msg != WM_MOUSEMOVE {
+                KillTimer(hwnd, HOVER);
                 pop::hide(pop::TIP);
                 pop::hide(pop::CARD);
             }
@@ -1358,7 +1372,6 @@ TrackMouseEvent(&mut track);
             }
             0
         }
-        0x02A1 /* WM_MOUSEHOVER */ => {show_tip(hwnd);0}
         0x02A3 /* WM_MOUSELEAVE */ => {hover(hwnd,None);0}
         WM_CAPTURECHANGED => {
             let_go(hwnd);
@@ -1402,6 +1415,8 @@ TrackMouseEvent(&mut track);
                 11 => Peek(lp as usize),
                 12 => Snap,
                 13 => Select(lp as usize),
+                15 => ForgetSites,
+                16 => Game,
                 14 => Open(format!("http://localhost:{lp}/hola")),
                 _ => NoneOp,
             });
@@ -1409,6 +1424,13 @@ TrackMouseEvent(&mut track);
         }
         WM_TIMER if wp == 78 => {
             queue(Action::Watch);
+            0
+        }
+        WM_TIMER if wp == HOVER => {
+            KillTimer(hwnd, HOVER);
+            if !dragging() {
+                show_tip(hwnd);
+            }
             0
         }
         WM_TIMER if wp == 77 => {

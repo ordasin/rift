@@ -47,7 +47,12 @@ struct State {
 thread_local! {static S: RefCell<State> = RefCell::default();}
 
 /// Windows permite pedir menos movimiento, y durante una partida no se anima nada.
+/// Lo que elige la persona en los ajustes de RIFT, además de lo que diga Windows.
+pub static STILL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub unsafe fn allowed() -> bool {
+    if STILL.load(std::sync::atomic::Ordering::Relaxed) {
+        return false;
+    }
     let mut on = 1i32;
     SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &mut on as *mut i32 as _, 0);
     on != 0 && !SCENE.with(|s| s.try_borrow().is_ok_and(|s| s.gaming))

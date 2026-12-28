@@ -1,5 +1,26 @@
 # Cambios de RIFT
 
+## 0.10.0
+
+### Aspecto
+
+- La memoria y el procesador se leen ahora sobre su propia gráfica en vivo, sin iconos.
+- El modo Gaming es un botón junto a las descargas. Encendido, toma el color del tema. Las pestañas ganan ese espacio.
+- Ajustes: cada sección tiene su color y la versión que usas está siempre a la vista.
+
+### Ajustes nuevos
+
+- Navegador: carpeta de descargas y sugerencias locales.
+- Pestañas: preguntar al cerrar si hay varias abiertas.
+- Juego: silenciar las pestañas mientras juegas. El vídeo flotante sigue sonando.
+- Aspecto: tema claro u oscuro para las webs, animaciones, y reloj y fecha.
+- Privacidad: protección contra rastreo normal o estricta, borrar cookies y caché, y borrar el historial al cerrar.
+
+### Correcciones
+
+- La vista previa de una pestaña no aparecía si el ratón se movía lo más mínimo.
+- La vista previa sale también en pestañas que no has abierto desde que arrancó RIFT. Para ello se guarda en tu equipo una imagen pequeña de cada pestaña que se vaya a restaurar. Nunca de las privadas, ni con el historial o la vista previa desactivados.
+
 ## 0.9.0
 
 ### Uso diario

@@ -505,99 +505,59 @@ pub unsafe fn curves(dc: HDC, w: i32, h: i32) {
     SelectObject(dc, old);
     DeleteObject(pen);
 }
-unsafe fn block(g: *mut GpGraphics, argb: u32, x: f32, y: f32, w: f32, h: f32, r: f32) {
-    let (mut path, mut brush) = (null_mut(), null_mut());
-    if GdipCreateSolidFill(argb, &mut brush) == 0 {
-        GdipCreatePath(FillModeWinding, &mut path);
-        outline(path, x, y, w, h, r);
-        GdipFillPath(g, brush.cast(), path);
+/// Gráfica pequeña que llena una pastilla, para leer un número encima.
+pub unsafe fn spark(dc: HDC, r: RECT, values: &[(f64, usize)], ram: bool, color: u32) {
+    let v: Vec<f64> = values.iter().rev().take(24).rev().map(|p| if ram { p.1 as f64 / 1048576. } else { p.0 }).collect();
+    if v.len() < 2 {
+        return;
+    }
+    let line = curve(&v, ram, (r.right - r.left) as f32, (r.bottom - r.top) as f32);
+    let mut g = null_mut();
+    if GdipCreateFromHDC(dc, &mut g) != 0 {
+        return;
+    }
+    GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+    let (x, y, w, h) = (r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32);
+    let line: Vec<PointF> = line.iter().map(|p| PointF { X: x + p.0, Y: y + p.1 }).collect();
+    // Nada se sale de las esquinas redondas.
+    let mut clip = null_mut();
+    if GdipCreatePath(FillModeWinding, &mut clip) == 0 {
+        outline(clip, x, y, w, h, 10.);
+        GdipSetClipPath(g, clip, CombineModeReplace);
+        GdipDeletePath(clip);
+    }
+    let mut path = null_mut();
+    if GdipCreatePath(FillModeWinding, &mut path) == 0 {
+        GdipAddPathLine2(path, line.as_ptr(), line.len() as i32);
+        GdipAddPathLine(path, x + w, y + h, x, y + h);
+        GdipClosePathFigure(path);
+        let b = gradient(r, 0x78000000 | color, 0x14000000 | color);
+        GdipFillPath(g, b.cast(), path);
+        GdipDeleteBrush(b.cast());
         GdipDeletePath(path);
-        GdipDeleteBrush(brush.cast());
     }
-}
-/// Mando del modo Gaming. Encendido toma el color del tema y un halo.
-pub unsafe fn pad(dc: HDC, cx: f32, cy: f32, color: u32, base: u32, on: bool) {
-    let mut g = null_mut();
-    if GdipCreateFromHDC(dc, &mut g) != 0 {
-        return;
-    }
-    GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
-    GdipSetPixelOffsetMode(g, PixelOffsetModeHalf);
-    let block = |argb, x, y, w, h, r| block(g, argb, cx + x, cy + y, w, h, r);
-    let solid = |c| 0xff000000 | c;
-    let shell = solid(if on { color } else { mix(color, 0xffffff, 62) });
-    let mark = solid(if on && luma(color) > 130 || !on { base } else { 0xffffff });
-    if on {
-        block(0x30000000 | color, -13., -8.5, 26., 18., 8.);
-    }
-    // Gatillos, cuerpo y dos empuñaduras.
-    block(shell, -7.5, -6.5, 5., 3., 1.5);
-    block(shell, 2.5, -6.5, 5., 3., 1.5);
-    block(shell, -10., -5., 20., 9., 4.5);
-    block(shell, -10., -2.5, 6.5, 9., 3.);
-    block(shell, 3.5, -2.5, 6.5, 9., 3.);
-    // Cruceta y botones.
-    block(mark, -7.5, -1.5, 5., 1.6, 0.3);
-    block(mark, -5.8, -3.2, 1.6, 5., 0.3);
-    let key = if on { mark } else { solid(color) };
-    for (x, y) in [(4.1, -3.4), (6., -1.6), (2.2, -1.6), (4.1, 0.2)] {
-        block(key, x, y, 1.9, 1.9, 0.95);
+    let mut pen = null_mut();
+    if GdipCreatePen1(0xb4000000 | color, 1.4, UnitPixel, &mut pen) == 0 {
+        GdipSetPenLineJoin(pen, LineJoinRound);
+        GdipDrawLines(g, pen, line.as_ptr(), line.len() as i32);
+        GdipDeletePen(pen);
     }
     GdipDeleteGraphics(g);
 }
-/// Medidor circular con un módulo de memoria o un procesador dibujado dentro.
-pub unsafe fn gauge(dc: HDC, cx: f32, cy: f32, level: f32, color: u32, base: u32, chip: bool) {
-    let mut g = null_mut();
-    if GdipCreateFromHDC(dc, &mut g) != 0 {
-        return;
+/// Puntos de la gráfica dentro de `w` por `h`. Lo que apenas cambia se ve casi plano, no como un susto.
+fn curve(v: &[f64], ram: bool, w: f32, h: f32) -> Vec<(f32, f32)> {
+    let top = v.iter().copied().fold(f64::MIN, f64::max);
+    let low = v.iter().copied().fold(f64::MAX, f64::min);
+    let (low, span) = if ram { (low, (top - low).max(120.)) } else { (0., top.max(20.)) };
+    let step = w / (v.len() - 1) as f32;
+    v.iter().enumerate().map(|(i, n)| (i as f32 * step, h - 6. - (h - 12.) * ((n - low) / span) as f32)).collect()
+}
+#[test]
+fn curves_stay_inside() {
+    for (v, ram) in [(vec![100., 900., 300.], true), (vec![0., 100.], false), (vec![5., 5.], true)] {
+        let p = curve(&v, ram, 87., 34.);
+        assert!(p.iter().all(|p| (0. ..=87.01).contains(&p.0) && (5.9..=28.1).contains(&p.1)), "{p:?}");
     }
-    GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
-    GdipSetPixelOffsetMode(g, PixelOffsetModeHalf);
-    // Arco de 270°, abierto por abajo: pista, halo, avance y punta clara.
-    let arc = |argb: u32, width: f32, from: f32, sweep: f32| {
-        let mut pen = null_mut();
-        if GdipCreatePen1(argb, width, UnitPixel, &mut pen) == 0 {
-            GdipSetPenLineCap197819(pen, LineCapRound, LineCapRound, 0);
-            GdipDrawArc(g, pen, cx - 13., cy - 13., 26., 26., from, sweep);
-            GdipDeletePen(pen);
-        }
-    };
-    let turn = 270. * level.clamp(0.03, 1.);
-    arc(0xff000000 | mix(base, 0xffffff, 15), 2.6, 135., 270.);
-    arc(0x38000000 | color, 6., 135., turn);
-    let parts = (turn / 9.).ceil().max(1.);
-    for n in 0..parts as i32 {
-        let t = n as f32 / parts;
-        let tone = mix(mix(color, base, 45), mix(color, 0xffffff, 28), (t * 100.) as u32);
-        arc(0xff000000 | tone, 2.8, 135. + turn * t, turn / parts);
-    }
-    let block = |argb, x, y, w, h, r| block(g, argb, cx + x, cy + y, w, h, r);
-    let body = 0xff000000 | mix(color, 0xffffff, 62);
-    let hole = 0xff000000 | base;
-    let core = 0xff000000 | color;
-    if chip {
-        // Patillas en los cuatro lados, encapsulado y núcleo encendido.
-        for n in [-3f32, 0., 3.] {
-            block(body, n - 0.5, -7., 1., 14., 0.);
-            block(body, -7., n - 0.5, 14., 1., 0.);
-        }
-        block(hole, -5.5, -5.5, 11., 11., 2.);
-        block(body, -5., -5., 10., 10., 2.);
-        block(hole, -3.5, -3.5, 7., 7., 1.);
-        block(core, -2., -2., 4., 4., 1.);
-    } else {
-        // Módulo con cuatro chips, contactos y la muesca que lo encaja.
-        block(body, -8., -5., 16., 8., 1.5);
-        for n in 0..4 {
-            block(if n % 3 == 0 { hole } else { core }, -6.5 + n as f32 * 3.5, -3., 2.5, 4., 0.5);
-        }
-        for n in 0..7 {
-            if n != 3 {
-                block(body, -7. + n as f32 * 2.1, 4., 1.2, 2., 0.);
-            }
-        }
-    }
-    GdipDeleteGraphics(g);
 }
 pub unsafe fn graph(dc: HDC, r: RECT, values: &[(f64, usize)], ram: bool, color: u32) {
     let points: Vec<f64> = values
@@ -876,7 +836,7 @@ impl App {
         s.look(|l| l.left = true);
         s.add(rect(w + width - 18, BAR + 12, 34, 34), "\u{e711}", 20, soft, 0, Panel(0));
         if settings {
-            self.settings_rows(s, x, width, h, accent, tile);
+            self.settings_rows(s, x, width, h, tile);
         } else if custom {
             self.custom_rows(s, x, width, h, tile);
         } else if self.panel == 4 {
@@ -1101,6 +1061,17 @@ pub unsafe fn pick_color(hwnd: HWND, current: u32) -> Option<u32> {
     dialog.lpCustColors = custom.as_mut_ptr();
     dialog.Flags = CC_FULLOPEN | CC_RGBINIT;
     (ChooseColorW(&mut dialog) != 0).then(|| rgb(dialog.rgbResult))
+}
+/// Elige una carpeta con la ventana de Windows.
+pub unsafe fn folder(hwnd: HWND) -> Option<String> {
+    use windows::Win32::{System::Com::*, UI::Shell::*};
+    let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+    d.SetOptions(FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR).ok()?;
+    d.Show(Some(windows::Win32::Foundation::HWND(hwnd as _))).ok()?;
+    let name = d.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+    let path = name.to_string().ok();
+    CoTaskMemFree(Some(name.0 as _));
+    path
 }
 pub unsafe fn pick(hwnd: HWND) -> Option<PathBuf> {
     use windows_sys::Win32::UI::Controls::Dialogs::*;

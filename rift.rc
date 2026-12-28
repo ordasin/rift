@@ -1,7 +1,7 @@
 101 ICON "RIFT.ico"
 1 VERSIONINFO
-FILEVERSION 0,9,0,0
-PRODUCTVERSION 0,9,0,0
+FILEVERSION 0,10,0,0
+PRODUCTVERSION 0,10,0,0
 FILEOS 0x40004
 FILETYPE 0x1
 BEGIN
@@ -11,11 +11,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "ordasin"
             VALUE "FileDescription", "RIFT"
-            VALUE "FileVersion", "0.9.0"
+            VALUE "FileVersion", "0.10.0"
             VALUE "LegalCopyright", "Copyright (c) 2026 ordasin"
             VALUE "OriginalFilename", "RIFT.exe"
             VALUE "ProductName", "RIFT"
-            VALUE "ProductVersion", "0.9.0"
+            VALUE "ProductVersion", "0.10.0"
         END
     END
     BLOCK "VarFileInfo"

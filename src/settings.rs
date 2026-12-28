@@ -54,6 +54,16 @@ fn glyph(name: &str) -> &'static str {
         "Suma de procesos" => "\u{e950}",
         "Atajos y ayuda" => "\u{e765}",
         "Instalar RIFT" => "\u{e896}",
+        "Sugerencias locales" => "\u{e721}",
+        "Carpeta de descargas" => "\u{e8b7}",
+        "Preguntar al cerrar" => "\u{e897}",
+        "Silenciar al jugar" => "\u{e74f}",
+        "Tema de las webs" => "\u{e706}",
+        "Animaciones" => "\u{e916}",
+        "Reloj y fecha" => "\u{e823}",
+        "Protección contra rastreo" => "\u{ea18}",
+        "Borrar cookies y caché…" => "\u{e74d}",
+        "Borrar historial al cerrar" => "\u{e7e8}",
         _ => "",
     }
 }
@@ -67,6 +77,8 @@ pub const SECTIONS: [(&str, &str, &str); 7] = [
     ("Privacidad y datos", "\u{e72e}", "Lo que se guarda y lo que se bloquea"),
     ("Información", "\u{e946}", "Versión, consumo y ayuda"),
 ];
+/// Color de cada sección, en el mismo orden.
+const TINTS: [u32; 7] = [0x3d8bff, 0x8f6bff, 0xf0364a, 0x23b26d, 0xe0559b, 0xe08a1e, 0x1fa3b8];
 /// Explicación corta bajo el nombre de cada ajuste.
 fn about(name: &str) -> &'static str {
     match name {
@@ -112,6 +124,16 @@ fn about(name: &str) -> &'static str {
         "Versión" => "La que estás usando",
         "Atajos y ayuda" => "Todas las teclas de RIFT",
         "Instalar RIFT" => "Accesos directos y desinstalador",
+        "Sugerencias locales" => "Según tu historial y favoritos",
+        "Carpeta de descargas" => "Dónde se guardan los archivos",
+        "Preguntar al cerrar" => "Si hay varias pestañas abiertas",
+        "Silenciar al jugar" => "El vídeo flotante sigue sonando",
+        "Tema de las webs" => "Para las que tienen modo oscuro",
+        "Animaciones" => "Quítalas para gastar algo menos",
+        "Reloj y fecha" => "En la página de inicio",
+        "Protección contra rastreo" => "Con Estricta puede fallar alguna web",
+        "Borrar cookies y caché…" => "Cierra tu sesión en todas las webs",
+        "Borrar historial al cerrar" => "Cada vez que cierres RIFT",
         _ => "",
     }
 }
@@ -137,6 +159,9 @@ impl App {
         add("Buscador", value(seek::name().into()), Engines);
         let zoom = t.view.as_ref().map_or(100, |v| unsafe { engine::zoom(v) });
         add("Tamaño de la página", value(format!("{zoom} %")), if t.view.is_some() { ZoomMenu } else { NoneOp });
+        add("Sugerencias locales", Some(Side::Switch(!self.on("no_suggest"))), Toggle("no_suggest"));
+        let folder = self.config["folder"].as_str().and_then(|f| f.trim_end_matches('\\').rsplit('\\').next());
+        add("Carpeta de descargas", value(folder.unwrap_or("›").into()), DownPlace);
         add("Importar favoritos", open(), ImportMenu);
         let first = unsafe { system::is_default() };
         add(
@@ -164,6 +189,7 @@ impl App {
             Some(Side::Switch(t.protected)),
             Protect,
         );
+        add("Preguntar al cerrar", on("ask_close"), Toggle("ask_close"));
         add("Hibernar ahora", open(), Hibernate);
         add("Grupos de Vault", open(), Vault);
         add("Ver todas", open(), AllTabs);
@@ -194,6 +220,7 @@ impl App {
             Some(Side::Switch(self.pinned)),
             Pin,
         );
+        add("Silenciar al jugar", on("hush"), Toggle("hush"));
         add("RIFT Boost", open(), Boost);
 
         add("Aspecto", None, NoneOp);
@@ -206,6 +233,14 @@ impl App {
         add("Idioma", value(name.into()), Languages);
         add("Vista previa de pestañas", Some(Side::Switch(!self.on("no_peek"))), Toggle("no_peek"));
         add("Consumo en la barra", on("meter"), Toggle("meter"));
+        add("Reloj y fecha", Some(Side::Switch(!self.on("no_clock"))), Toggle("no_clock"));
+        add("Animaciones", Some(Side::Switch(!self.on("no_anim"))), Toggle("no_anim"));
+        let scheme = self.num("scheme").min(2);
+        add(
+            "Tema de las webs",
+            value(["Automático", "Claro", "Oscuro"][scheme].into()),
+            Set("scheme", next(&[0, 1, 2], scheme)),
+        );
 
         add("Privacidad y datos", None, NoneOp);
         add("Bloquear anuncios", on("ads"), Toggle("ads"));
@@ -215,12 +250,20 @@ impl App {
             value(self.filter.count.get().to_string()),
             NoneOp,
         );
+        let track = self.num("track").min(1);
+        add(
+            "Protección contra rastreo",
+            value(["Normal", "Estricta"][track].into()),
+            Set("track", next(&[0, 1], track)),
+        );
+        add("Borrar cookies y caché…", open(), ForgetSites);
         add("Guardar contraseñas", Some(Side::Switch(!self.on("no_pass"))), Toggle("no_pass"));
         add("Borrar contraseñas…", open(), ForgetPasswords);
         add("Guardar historial", on("record"), Toggle("record"));
         add("Historial", open(), Library(false));
         add("Favoritos", open(), Library(true));
         add("Descargas", open(), Downloads);
+        add("Borrar historial al cerrar", on("wipe"), Toggle("wipe"));
         add("Borrar historial…", open(), Clear);
 
         add("Información", None, NoneOp);
@@ -258,7 +301,6 @@ impl App {
         x: i32,
         width: i32,
         h: i32,
-        accent: u32,
         tile: u32,
     ) {
         const STEP: i32 = 54;
@@ -268,16 +310,18 @@ impl App {
         for (n, (_, icon, _)) in SECTIONS.iter().enumerate() {
             let on = n == now;
             let r = rect(x - 6, top + n as i32 * 50, 44, 44);
-            let fg = if on { design::mix(accent, 0xffffff, 35) } else { 0xb4b4c0 };
-            s.add(r, *icon, 17, fg, if on { design::mix(tile, accent, 28) } else { 0 }, Section(n));
+            let fg = if on { 0xffffff } else { design::mix(TINTS[n], 0xffffff, 48) };
+            s.add(r, *icon, 17, fg, if on { design::mix(TINTS[n], 0x000000, 14) } else { 0 }, Section(n));
             if on {
-                s.add(rect(x - 11, r.top + 12, 3, 20), "", 13, 0, accent, NoneOp);
+                s.add(rect(x - 11, r.top + 12, 3, 20), "", 13, 0, TINTS[n], NoneOp);
             }
         }
         let (x, width) = (x + RAIL, width - RAIL);
         let (name, icon, text) = SECTIONS[now];
-        s.add(rect(x, top, width, 66), name, -17, 0xffffff, design::mix(tile, accent, 24), NoneOp);
+        let tint = TINTS[now];
+        s.add(rect(x, top, width, 66), name, -17, 0xffffff, design::mix(tile, tint, 46), NoneOp);
         s.look(|l| {
+            l.tint = Some(tint);
             l.icon = icon;
             l.detail = Some(tr(text));
             l.banner = true;
@@ -291,7 +335,10 @@ impl App {
             .to_vec();
         let top = top + 76;
         let count = rows.len();
-        let fit = (((h - top - 10) / STEP).max(1) as usize).min(count);
+        // Abajo queda siempre a la vista qué RIFT es este.
+        let foot = h >= 560;
+        let floor = if foot { h - 74 } else { h - 10 };
+        let fit = (((floor - top) / STEP).max(1) as usize).min(count);
         // Al cambiar de tamaño, la posición no puede quedar más allá del final.
         let first = self.scroll.get().min(count - fit);
         self.scroll.set(first);
@@ -301,8 +348,26 @@ impl App {
             s.add(rect(x, top + (n - first) as i32 * STEP, width, STEP), name, 14, 0xf5f5fa, tile, action);
             s.look(|l| {
                 l.icon = icon;
+                l.tint = Some(tint);
                 l.detail = Some(text);
                 l.joined = Some((n == first, n + 1 == first + fit));
+            });
+        }
+        if foot {
+            let version = env!("CARGO_PKG_VERSION");
+            let (text, value) = match &self.ready {
+                Some((v, _)) => (lang::fill("{} al reiniciar", &[v]), "\u{203a}"),
+                None => (tr("La que estás usando"), ""),
+            };
+            if !value.is_empty() {
+                s.rows.insert(s.labels.len(), Some(Side::Value(value.into())));
+            }
+            s.add(rect(x, h - 64, width, STEP), format!("RIFT {version}"), -14, 0xf5f5fa, tile, Section(SECTIONS.len() - 1));
+            s.look(|l| {
+                l.icon = "\u{e895}";
+                l.tint = Some(TINTS[6]);
+                l.detail = Some(text);
+                l.joined = Some((true, true));
             });
         }
         if fit < count {

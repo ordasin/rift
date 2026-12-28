@@ -43,7 +43,7 @@ fn newer(tag: &str) -> bool {
 pub fn before(v: &str) -> bool {
     parts(v) < parts(env!("CARGO_PKG_VERSION"))
 }
-fn sha256(data: &[u8]) -> Option<String> {
+pub fn sha256(data: &[u8]) -> Option<String> {
     let mut out = [0u8; 32];
     let ok = unsafe {
         BCryptHash(

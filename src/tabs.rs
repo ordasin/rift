@@ -313,6 +313,36 @@ impl App {
             self.snap();
         }
     }
+    /// Archivo con la imagen de una página. El nombre no dice cuál es.
+    fn shot_file(&self, url: &str) -> Option<PathBuf> {
+        let name = update::sha256(url.as_bytes())?;
+        Some(self.root.join("vistas").join(&name[..24]).with_extension("png"))
+    }
+    /// Al cerrar se guardan las imágenes de lo que se volverá a abrir y se borran las demás.
+    pub unsafe fn keep_shots(&self) {
+        let dir = self.root.join("vistas");
+        if self.lock.is_none() {
+            return;
+        }
+        if !self.on("record") || self.on("no_peek") {
+            let _ = fs::remove_dir_all(dir);
+            return;
+        }
+        let _ = fs::create_dir_all(&dir);
+        let mut keep = vec![];
+        for t in self.tabs.iter().filter(|t| !t.private && allowed(&t.url) && (t.fixed || self.on("restore"))) {
+            let Some(file) = self.shot_file(&t.url) else { continue };
+            if let Some((pic, _)) = &t.shot {
+                pic.save(&file);
+            }
+            keep.push(file);
+        }
+        for f in fs::read_dir(dir).into_iter().flatten().flatten().map(|f| f.path()) {
+            if !keep.contains(&f) {
+                let _ = fs::remove_file(f);
+            }
+        }
+    }
     fn peeks(&self) -> bool {
         !self.on("no_peek") && !self.gaming()
     }
@@ -339,7 +369,12 @@ impl App {
             t.url.clone()
         };
         let host = if allowed(&t.url) { sites::host(&t.url) } else { String::new() };
-        let pic = t.shot.as_ref().filter(|_| n != self.active && !t.private && self.peeks()).map(|s| s.0.clone());
+        let pic = match &t.shot {
+            _ if n == self.active || t.private || !self.peeks() => None,
+            Some(s) => Some(s.0.clone()),
+            // Aún no se ha abierto desde que arrancó RIFT: vale la de la última vez.
+            None => self.shot_file(&t.url).and_then(|f| design::Picture::file(&f)),
+        };
         let mut p = POINT { x: r.left, y: r.bottom + 8 };
         ClientToScreen(self.win.0, &mut p);
         pop::card(self.win.0, p.x, p.y, &title, &host, pic);

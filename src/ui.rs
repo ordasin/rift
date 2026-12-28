@@ -99,6 +99,10 @@ unsafe fn hover(hwnd: HWND, next: Option<usize>) {
         }
         pop::hide(pop::TIP);
         anim::hover(hwnd, next);
+        // Quien pasa por un acceso o una pestaña dormida va a necesitar el motor web.
+        if next.and_then(|i| s.labels.get(i)).is_some_and(|l| matches!(l.5, Go(_) | Select(_))) {
+            queue(Warm);
+        }
         let tip = next
             .and_then(|i| s.labels.get(i))
             .and_then(|l| tip(&l.5))
@@ -133,7 +137,7 @@ pub struct Look {
 }
 #[derive(Default)]
 pub struct Scene {
-    pub looks: std::collections::HashMap<usize, Look>,
+    pub looks: Looks,
     pub theme: usize,
     pub gaming: bool,
     /// Filas de ajustes por índice de etiqueta. `None` es un encabezado de sección.
@@ -161,7 +165,7 @@ pub struct Scene {
     pane: Cell<(HBITMAP, i32, i32, i32)>,
     owner: HWND,
     /// Número del fondo elegido, el que está dibujado y lo último que se encargó.
-    turn: usize,
+    pub turn: usize,
     drawn: Cell<usize>,
     asked: Cell<(usize, i32, i32)>,
     thumbs: std::collections::HashMap<(usize, u32), Rc<design::Picture>>,
@@ -172,6 +176,7 @@ pub struct Scene {
 }
 /// Zona, texto, tamaño, color, fondo y acción.
 pub type Label = (RECT, String, i32, u32, u32, Action);
+pub type Looks = std::collections::HashMap<usize, Look>;
 /// Icono, si suena y si es la abierta.
 pub type Tabs = std::collections::HashMap<usize, (Option<Rc<design::Picture>>, bool, bool)>;
 thread_local! {pub static SCENE:RefCell<Scene>=RefCell::new(Scene::default());}
@@ -231,7 +236,7 @@ pub unsafe fn wallpaper(hwnd: HWND, path: Option<&std::path::Path>, scene: Optio
 /// El hilo de trabajo ha terminado un fondo.
 unsafe fn arrived(hwnd: HWND, done: scene::Done) {
     let (w, h) = done.size;
-    let mut old = null_mut();
+    let mut old = None;
     let used = SCENE.with_borrow(|s| {
         if s.turn != done.turn || (s.width, s.height) != (w, h) || !s.pictured() {
             s.asked.set((0, 0, 0));
@@ -239,7 +244,7 @@ unsafe fn arrived(hwnd: HWND, done: scene::Done) {
         }
         // Al cambiar solo de tamaño no hay nada que fundir.
         if s.drawn.get() != done.turn {
-            old = s.capture(rect(0, 0, w, h));
+            old = seen(hwnd, w, h);
         }
         let bmp = bitmap(&done.pixels, w, h);
         DeleteObject(s.ready.replace((bmp, w, h)).0);
@@ -250,10 +255,56 @@ unsafe fn arrived(hwnd: HWND, done: scene::Done) {
         true
     });
     if used {
-        anim::fade(hwnd, old, w, h);
+        anim::fade(hwnd, old);
     }
     InvalidateRect(hwnd, null_mut(), 0);
 }
+/// Imagen en memoria directa: GDI, GDI+ y RIFT trabajan sobre los mismos píxeles sin copiarlos.
+#[derive(Clone, Copy)]
+pub struct Canvas {
+    pub bmp: HBITMAP,
+    pub bits: *mut u32,
+    pub w: i32,
+    pub h: i32,
+}
+impl Canvas {
+    pub unsafe fn new(w: i32, h: i32) -> Self {
+        let mut info: BITMAPINFO = std::mem::zeroed();
+        info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+        info.bmiHeader.biWidth = w;
+        info.bmiHeader.biHeight = -h;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        let mut bits = null_mut();
+        let bmp = CreateDIBSection(null_mut(), &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+        Self { bmp, bits: bits.cast(), w, h }
+    }
+    pub unsafe fn free(self) {
+        DeleteObject(self.bmp);
+    }
+}
+thread_local! {
+    /// Memoria del dibujo. Solo se conserva mientras algo se mueve.
+    static BUFFER: Cell<Option<Canvas>> = const { Cell::new(None) };
+}
+/// Nada se mueve: la memoria del dibujo se devuelve.
+pub unsafe fn rest() {
+    if let Some(c) = BUFFER.take() {
+        c.free();
+    }
+}
+unsafe fn buffer(w: i32, h: i32) -> Canvas {
+    match BUFFER.take() {
+        Some(c) if c.w >= w && c.h >= h => c,
+        old => {
+            if let Some(c) = old {
+                c.free();
+            }
+            Canvas::new(w, h)
+        }
+    }
+}
+/// Fondo que se conserva: lo guarda Windows fuera de la memoria de RIFT.
 unsafe fn bitmap(p: &[u32], w: i32, h: i32) -> HBITMAP {
     let mut info: BITMAPINFO = std::mem::zeroed();
     info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
@@ -266,6 +317,21 @@ unsafe fn bitmap(p: &[u32], w: i32, h: i32) -> HBITMAP {
     SetDIBits(screen, bmp, 0, h as u32, p.as_ptr().cast(), &info, DIB_RGB_COLORS);
     ReleaseDC(null_mut(), screen);
     bmp
+}
+/// Lo que se ve ahora mismo en la ventana.
+unsafe fn seen(hwnd: HWND, w: i32, h: i32) -> Option<Canvas> {
+    if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
+        return None;
+    }
+    let c = Canvas::new(w, h);
+    let dc = GetDC(hwnd);
+    let mem = CreateCompatibleDC(dc);
+    let old = SelectObject(mem, c.bmp);
+    BitBlt(mem, 0, 0, w, h, dc, 0, 0, SRCCOPY);
+    SelectObject(mem, old);
+    DeleteDC(mem);
+    ReleaseDC(hwnd, dc);
+    Some(c)
 }
 unsafe fn navigation_icon(dc: HDC, r: &RECT, icon: &str, fg: u32, bg: u32) {
     let mut g = null_mut();
@@ -469,19 +535,17 @@ impl Scene {
         self.asked.set((0, 0, 0));
     }
     /// Imagen de una zona de la ventana, sin lo que se mueve en ese momento.
-    pub unsafe fn capture(&self, r: RECT) -> HBITMAP {
-        let screen = GetDC(null_mut());
-        let bmp = CreateCompatibleBitmap(screen, r.right - r.left, r.bottom - r.top);
-        let dc = CreateCompatibleDC(screen);
-        ReleaseDC(null_mut(), screen);
-        let old = SelectObject(dc, bmp);
+    pub unsafe fn capture(&self, r: RECT) -> Canvas {
+        let image = Canvas::new(r.right - r.left, r.bottom - r.top);
+        let dc = CreateCompatibleDC(null_mut());
+        let old = SelectObject(dc, image.bmp);
         SetViewportOrgEx(dc, -r.left, -r.top, null_mut());
         anim::hold(true);
         self.paint(dc, &r);
         anim::hold(false);
         SelectObject(dc, old);
         DeleteDC(dc);
-        bmp
+        image
     }
     /// La marca viaja de una pestaña a otra.
     pub unsafe fn draw_mark(&self, dc: HDC) {
@@ -582,43 +646,50 @@ impl Scene {
     }
     /// Dibuja solo lo que toca `clip`: pasar el ratón por un botón no repinta el fondo.
     /// Zonas que cambian respecto a la distribución anterior. Nada si los elementos no son los mismos.
-    pub fn changes(&self, labels: &[Label], tabs: &Tabs) -> Option<Vec<RECT>> {
+    /// El panel lateral no cuenta: se dibuja aparte.
+    pub fn changes(&self, labels: &[Label], tabs: &Tabs, looks: &Looks) -> Option<Vec<RECT>> {
+        fn outside(all: &[Label], body: i32) -> Vec<(usize, &Label)> {
+            all.iter().enumerate().filter(|(_, l)| l.0.top < BAR || l.0.left < body).collect()
+        }
+        fn face(looks: &Looks, i: usize) -> Option<(Option<*const design::Picture>, Option<&str>)> {
+            looks.get(&i).map(|l| (l.pic.as_ref().map(Rc::as_ptr), l.letter.as_deref()))
+        }
         let spot = |r: &RECT| (r.left, r.top, r.right, r.bottom);
-        if labels.len() != self.labels.len() || tabs.len() != self.tabs.len() {
+        let (old, new) = (outside(labels, self.body), outside(&self.labels, self.body));
+        if old.len() != new.len() || tabs.len() != self.tabs.len() {
             return None;
         }
         let mut out = vec![];
-        for (a, b) in labels.iter().zip(&self.labels) {
+        for ((i, a), (j, b)) in old.into_iter().zip(new) {
             if spot(&a.0) != spot(&b.0) || std::mem::discriminant(&a.5) != std::mem::discriminant(&b.5) {
                 return None;
             }
             let same = match &b.5 {
-                Select(n) => match (tabs.get(n), self.tabs.get(n)) {
-                    (Some(x), Some(y)) => {
-                        (x.1, x.2) == (y.1, y.2) && x.0.as_ref().map(Rc::as_ptr) == y.0.as_ref().map(Rc::as_ptr)
-                    }
-                    (x, y) => x.is_none() && y.is_none(),
-                },
+                Select(n) => {
+                    let tab = |t: &Tabs| t.get(n).map(|t| (t.0.as_ref().map(Rc::as_ptr), t.1, t.2));
+                    // La raya que separa dos pestañas depende de la siguiente.
+                    let next = |t: &Tabs| t.get(&(n + 1)).map(|t| t.2);
+                    tab(tabs) == tab(&self.tabs) && next(tabs) == next(&self.tabs)
+                }
                 _ => true,
             };
-            if !same || (&a.1, a.2, a.3, a.4) != (&b.1, b.2, b.3, b.4) {
+            if !same || face(looks, i) != face(&self.looks, j) || (&a.1, a.2, a.3, a.4) != (&b.1, b.2, b.3, b.4) {
                 out.push(b.0);
             }
         }
         Some(out)
     }
-    unsafe fn paint(&self, dc: HDC, clip: &RECT) {
+    pub unsafe fn paint(&self, dc: HDC, clip: &RECT) {
         let bar_only = clip.bottom <= BAR;
         let w = self.width;
         let h = self.height;
-        fill(dc, rect(0, 0, w, h), self.bg);
-        fill(dc, rect(0, 0, w, BAR), design::BARS[self.theme]);
-        fill(
-            dc,
-            rect(0, 44, w, 52),
-            design::NAV[self.theme],
-        );
         let pictured = self.pictured() && h > BAR;
+        // El fondo listo ya trae la barra: rellenar antes sería dibujar dos veces.
+        if !pictured || self.ready.get().0.is_null() {
+            fill(dc, rect(0, 0, w, h), self.bg);
+            fill(dc, rect(0, 0, w, BAR), design::BARS[self.theme]);
+            fill(dc, rect(0, 44, w, 52), design::NAV[self.theme]);
+        }
         if self.home && !bar_only && !pictured {
             design::curves(dc, self.body, h)
         }
@@ -1025,16 +1096,20 @@ pub unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                     return;
                 }
                 let buf = CreateCompatibleDC(dc);
-                let bmp = CreateCompatibleBitmap(dc, w, h);
-                let old = SelectObject(buf, bmp);
+                let image = buffer(w, h);
+                let old = SelectObject(buf, image.bmp);
                 SetViewportOrgEx(buf, -r.left, -r.top, null_mut());
-                if !anim::replay(buf, r, s) {
+                if !anim::replay(buf, r, s, &image) {
                     s.paint(buf, r);
                 }
                 SetViewportOrgEx(buf, 0, 0, null_mut());
                 BitBlt(dc, r.left, r.top, w, h, buf, 0, 0, SRCCOPY);
                 SelectObject(buf, old);
-                DeleteObject(bmp);
+                if anim::busy() || SIZING.with(Cell::get) {
+                    BUFFER.set(Some(image));
+                } else {
+                    image.free();
+                }
                 DeleteDC(buf);
             });
             EndPaint(hwnd, &ps);
@@ -1227,12 +1302,20 @@ fn only_changes_are_drawn() {
     s.add(rect(0, 4, 90, 36), "Uno", 14, 1, 0, Select(0));
     s.add(rect(90, 4, 90, 36), "Dos", 14, 1, 0, Select(1));
     let (old, tabs) = (s.labels.clone(), s.tabs.clone());
-    assert!(s.changes(&old, &tabs).unwrap().is_empty());
+    assert!(s.changes(&old, &tabs, &Looks::new()).unwrap().is_empty());
     s.labels[1].1 = "Tres".into();
-    let zones = s.changes(&old, &tabs).unwrap();
+    let zones = s.changes(&old, &tabs, &Looks::new()).unwrap();
     assert!(zones.len() == 1 && zones[0].left == 90);
     s.labels[0].0.right += 1;
-    assert!(s.changes(&old, &tabs).is_none());
+    assert!(s.changes(&old, &tabs, &Looks::new()).is_none());
     s.labels.pop();
-    assert!(s.changes(&old, &tabs).is_none());
+    assert!(s.changes(&old, &tabs, &Looks::new()).is_none());
+}
+#[test]
+fn panels_are_apart() {
+    let mut s = Scene { body: 500, ..Default::default() };
+    s.add(rect(0, 200, 90, 36), "Inicio", 14, 1, 0, Home);
+    let old = s.labels.clone();
+    s.add(rect(520, 200, 90, 36), "Fila del panel", 14, 1, 0, Help);
+    assert!(s.changes(&old, &Tabs::new(), &Looks::new()).unwrap().is_empty());
 }

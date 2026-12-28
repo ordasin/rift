@@ -1,5 +1,18 @@
 # Cambios de RIFT
 
+## 0.8.2 · A los hercios de tu monitor
+
+### Fluidez
+
+- **Las animaciones siguen el refresco real del monitor** en el que está la ventana, sea de 60, 144, 165, 240 Hz u otro. Con varios monitores se usa el de la ventana.
+- **Cambiar de tema es unas tres veces más fluido.** A 2560×1392 y 165 Hz se ven unos 44 fotogramas donde antes había entre 11 y 15.
+- Los paneles empiezan a moverse cuando ya están dibujados, así que no se saltan el principio.
+- Con la misma distribución solo se dibuja lo que cambia, también en el inicio.
+
+### Rendimiento
+
+- **La primera página se abre antes.** Al pasar el ratón por un acceso o empezar a escribir, el motor web se prepara sin bloquear la ventana. La pausa al abrirla baja de unos 690 ms a unos 55 ms. Si no se abre ninguna página en un minuto, el motor se apaga.
+
 ## 0.8.1 · Menos trabajo y más estabilidad
 
 ### Rendimiento

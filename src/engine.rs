@@ -84,6 +84,60 @@ unsafe fn read_menu(
     }
     Ok(all)
 }
+/// Motor web que arranca en segundo plano, con una vista vacía que lo mantiene en marcha.
+#[derive(Default)]
+pub struct Warm {
+    pub env: Option<ICoreWebView2Environment>,
+    spare: Option<ICoreWebView2Controller>,
+}
+impl Drop for Warm {
+    fn drop(&mut self) {
+        if let Some(c) = self.spare.take() {
+            unsafe {
+                let _ = c.Close();
+            }
+        }
+    }
+}
+/// No espera a nada: la ventana sigue libre mientras el motor se prepara.
+/// Las opciones son las mismas que usa `wry`, porque WebView2 no admite dos juegos distintos.
+pub unsafe fn warm(hwnd: HWND, data: &std::path::Path, args: &str) -> windows::core::Result<Rc<RefCell<Warm>>> {
+    use windows_sys::Win32::Globalization::*;
+    let mut lang = [0u16; 85];
+    let id = GetUserDefaultUILanguage() as u32;
+    let n = LCIDToLocaleName(id, lang.as_mut_ptr(), 85, LOCALE_ALLOW_NEUTRAL_NAMES);
+    let options = CoreWebView2EnvironmentOptions::default();
+    options.set_additional_browser_arguments(args.into());
+    options.set_are_browser_extensions_enabled(false);
+    options.set_language(String::from_utf16_lossy(&lang[..(n - 1).max(0) as usize]));
+    options.set_scroll_bar_style(COREWEBVIEW2_SCROLLBAR_STYLE_DEFAULT);
+    let state = Rc::new(RefCell::new(Warm::default()));
+    let weak = Rc::downgrade(&state);
+    let parent = windows::Win32::Foundation::HWND(hwnd);
+    CreateCoreWebView2EnvironmentWithOptions(
+        None,
+        &windows::core::HSTRING::from(data.as_os_str()),
+        &ICoreWebView2EnvironmentOptions::from(options),
+        &CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(move |_, env| {
+            let (Some(env), Some(state)) = (env, weak.upgrade()) else { return Ok(()) };
+            state.borrow_mut().env = Some(env.clone());
+            env.CreateCoreWebView2Controller(
+                parent,
+                &CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |_, view| {
+                    let Some(view) = view else { return Ok(()) };
+                    let _ = view.SetIsVisible(false);
+                    match weak.upgrade() {
+                        Some(state) => state.borrow_mut().spare = Some(view),
+                        // Ya hay una página de verdad, o nadie la abrió.
+                        None => view.Close()?,
+                    }
+                    Ok(())
+                })),
+            )
+        })),
+    )?;
+    Ok(state)
+}
 /// Ventana pedida por una página, a la espera de que RIFT le dé una pestaña.
 pub struct Popup {
     pub env: ICoreWebView2Environment,

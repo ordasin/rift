@@ -4,6 +4,7 @@
 use super::*;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use ui::HOT;
+use windows_sys::Wdk::Graphics::Direct3D::*;
 
 pub const FRAME: u32 = WM_APP + 78;
 /// Turno del hilo que marca el paso. Los de turnos anteriores terminan.
@@ -19,14 +20,19 @@ struct State {
     heat: Vec<(usize, f32)>,
     count: usize,
     panel: Option<Instant>,
+    /// El panel aún no se ha visto: su reloj empieza con el primer fotograma.
+    fresh: bool,
+    /// Algo cambió debajo de la animación: al acabar se dibuja de nuevo.
+    dirty: bool,
+    ticking: bool,
     open: bool,
     /// Ancho a la izquierda del panel que no se mueve.
     still: i32,
     mark: Option<(f32, f32)>,
     /// Imagen anterior de la ventana. El reloj empieza con el primer fotograma.
-    fade: Option<(HBITMAP, i32, i32, Option<Instant>)>,
+    fade: Option<(Canvas, Option<Instant>)>,
     /// Zona ya dibujada que se mueve o se funde, sin volver a dibujar nada.
-    shot: Option<(HBITMAP, RECT)>,
+    shot: Option<(Canvas, RECT)>,
     held: bool,
     bar: f32,
 }
@@ -44,10 +50,54 @@ fn ease(t: f32) -> f32 {
 fn past(t: Instant, ms: f32) -> f32 {
     (t.elapsed().as_secs_f32() * 1000. / ms).min(1.)
 }
+/// Sigue el refresco del monitor en el que está la ventana, sea cual sea.
+struct Pace {
+    screen: D3DKMT_WAITFORVERTICALBLANKEVENT,
+    ok: bool,
+    quick: u32,
+}
+impl Pace {
+    unsafe fn new(hwnd: HWND) -> Self {
+        let mut info: MONITORINFOEXW = std::mem::zeroed();
+        info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut card = D3DKMT_OPENADAPTERFROMGDIDISPLAYNAME::default();
+        let ok = GetMonitorInfoW(monitor, (&raw mut info).cast()) != 0 && {
+            card.DeviceName = info.szDevice;
+            D3DKMTOpenAdapterFromGdiDisplayName(&mut card) == 0
+        };
+        let screen = D3DKMT_WAITFORVERTICALBLANKEVENT {
+            hAdapter: card.hAdapter,
+            hDevice: 0,
+            VidPnSourceId: card.VidPnSourceId,
+        };
+        Self { screen, ok, quick: 0 }
+    }
+    unsafe fn wait(&mut self) {
+        let begun = Instant::now();
+        if !self.ok || D3DKMTWaitForVerticalBlankEvent(&self.screen) != 0 {
+            windows_sys::Win32::Graphics::Dwm::DwmFlush();
+        }
+        // Una espera corta es normal; varias seguidas indican que nadie marca el paso.
+        self.quick = if begun.elapsed().as_micros() < 500 { self.quick + 1 } else { 0 };
+        if self.quick > 3 {
+            std::thread::sleep(std::time::Duration::from_millis(6));
+        }
+    }
+}
+impl Drop for Pace {
+    fn drop(&mut self) {
+        if self.screen.hAdapter != 0 {
+            unsafe {
+                D3DKMTCloseAdapter(&D3DKMT_CLOSEADAPTER { hAdapter: self.screen.hAdapter });
+            }
+        }
+    }
+}
 impl State {
     unsafe fn drop_shot(&mut self) {
-        if let Some((bmp, _)) = self.shot.take() {
-            DeleteObject(bmp);
+        if let Some((image, _)) = self.shot.take() {
+            image.free();
         }
     }
     unsafe fn run(&mut self) {
@@ -57,13 +107,9 @@ impl State {
             let turn = LIVE.fetch_add(1, SeqCst) + 1;
             let hwnd = self.hwnd as isize;
             std::thread::spawn(move || {
+                let mut pace = Pace::new(hwnd as HWND);
                 while LIVE.load(SeqCst) == turn {
-                    let begun = Instant::now();
-                    windows_sys::Win32::Graphics::Dwm::DwmFlush();
-                    // Sin composición no espera al monitor.
-                    if begun.elapsed().as_millis() < 2 {
-                        std::thread::sleep(std::time::Duration::from_millis(6));
-                    }
+                    pace.wait();
                     if LIVE.load(SeqCst) == turn && !WAIT.swap(true, SeqCst) {
                         PostMessageW(hwnd as HWND, FRAME, 0, 0);
                     }
@@ -102,6 +148,7 @@ pub unsafe fn placed(hwnd: HWND, count: usize, open: bool, mark: Option<f32>) {
         }
         if open && !s.open && smooth {
             s.panel = Some(Instant::now());
+            s.fresh = true;
             s.still = 0;
             s.drop_shot();
             s.run();
@@ -130,6 +177,7 @@ pub unsafe fn turn(hwnd: HWND) {
             s.still = 62;
             s.drop_shot();
             s.panel = Some(Instant::now());
+            s.fresh = true;
             s.run();
         }
     })
@@ -147,82 +195,162 @@ pub fn held() -> bool {
     S.with_borrow(|s| s.held)
 }
 /// Funde la imagen anterior de la ventana con la nueva.
-pub unsafe fn fade(hwnd: HWND, bmp: HBITMAP, w: i32, h: i32) {
+pub unsafe fn fade(hwnd: HWND, image: Option<Canvas>) {
     let smooth = allowed();
     S.with_borrow_mut(|s| {
         if let Some(old) = s.fade.take() {
-            DeleteObject(old.0);
+            old.0.free();
         }
         s.drop_shot();
-        if !smooth || bmp.is_null() {
-            DeleteObject(bmp);
+        let Some(image) = image else { return };
+        if !smooth || image.bits.is_null() {
+            image.free();
             return;
         }
         s.hwnd = hwnd;
-        s.fade = Some((bmp, w, h, None));
+        s.fade = Some((image, None));
+        s.dirty = false;
         s.run();
     })
 }
-unsafe fn copy(dc: HDC, bmp: HBITMAP, to: (i32, i32, i32, i32), from: (i32, i32), alpha: u8) {
+unsafe fn copy(dc: HDC, image: &Canvas, to: (i32, i32, i32, i32), from: (i32, i32)) {
     let mem = CreateCompatibleDC(dc);
-    let old = SelectObject(mem, bmp);
-    let (x, y, w, h) = to;
-    if alpha == 255 {
-        BitBlt(dc, x, y, w, h, mem, from.0, from.1, SRCCOPY);
-    } else {
-        let mode = BLENDFUNCTION {
-            BlendOp: AC_SRC_OVER as u8,
-            BlendFlags: 0,
-            SourceConstantAlpha: alpha,
-            AlphaFormat: 0,
-        };
-        AlphaBlend(dc, x, y, w, h, mem, from.0, from.1, w, h, mode);
-    }
+    let old = SelectObject(mem, image.bmp);
+    BitBlt(dc, to.0, to.1, to.2, to.3, mem, from.0, from.1, SRCCOPY);
     SelectObject(mem, old);
     DeleteDC(mem);
 }
+/// Mezcla dos filas. `n` va de 0 (todo `a`) a 256 (todo `b`).
+fn blend(out: &mut [u8], a: &[u8], b: &[u8], n: u16) {
+    for ((o, a), b) in out.iter_mut().zip(a).zip(b) {
+        *o = ((*a as u16 * (256 - n) + *b as u16 * n) >> 8) as u8;
+    }
+}
+/// Funde `clip` de dos imágenes de la ventana en la esquina de `out`, repartido entre núcleos.
+unsafe fn melt(out: &Canvas, a: &Canvas, b: &Canvas, clip: &RECT, n: u16) {
+    GdiFlush();
+    let (w, h) = ((clip.right - clip.left) as usize, (clip.bottom - clip.top) as usize);
+    let line = |c: &Canvas, x: usize, y: usize| {
+        std::slice::from_raw_parts(c.bits.add(y * c.w as usize + x).cast::<u8>(), w * 4)
+    };
+    let (x, y) = (clip.left as usize, clip.top as usize);
+    let rows: Vec<_> = (0..h).map(|i| (line(a, x, y + i), line(b, x, y + i))).collect();
+    let stride = out.w as usize * 4;
+    let all = std::slice::from_raw_parts_mut(out.bits.cast::<u8>(), stride * h);
+    let team = if w * h < 200_000 { 1 } else { std::thread::available_parallelism().map_or(1, usize::from).min(4) };
+    let part = h.div_ceil(team).max(1);
+    std::thread::scope(|s| {
+        let mut jobs = all.chunks_mut(stride * part).zip(rows.chunks(part)).map(|(out, rows)| {
+            move || {
+                for (out, (a, b)) in out.chunks_mut(stride).zip(rows) {
+                    blend(&mut out[..w * 4], a, b, n);
+                }
+            }
+        });
+        let own = jobs.next();
+        jobs.for_each(|j| {
+            s.spawn(j);
+        });
+        if let Some(mut j) = own {
+            j();
+        }
+    });
+}
 /// Dibuja un fotograma de un fundido o de un panel a partir de imágenes ya hechas.
-pub unsafe fn replay(dc: HDC, clip: &RECT, s: &Scene) -> bool {
+pub unsafe fn replay(dc: HDC, clip: &RECT, s: &Scene, out: &Canvas) -> bool {
     let whole = rect(0, 0, s.width, s.height);
     let side = rect(s.body, BAR, s.width - s.body, s.height - BAR);
-    let area = S.with_borrow(|v| match v.fade {
-        Some((_, w, h, _)) if (w, h) == (s.width, s.height) => Some(whole),
-        _ if v.panel.is_some() && clip.left >= side.left && clip.top >= BAR => Some(side),
-        _ => None,
+    let (fading, sliding) = S.with_borrow(|v| {
+        (v.fade.is_some_and(|(c, _)| (c.w, c.h) == (s.width, s.height)), v.panel.is_some())
     });
-    let Some(area) = area.filter(|a| a.right > a.left && a.bottom > a.top) else { return false };
-    let same = |a: &RECT, b: &RECT| (a.left, a.top, a.right, a.bottom) == (b.left, b.top, b.right, b.bottom);
-    if !S.with_borrow(|v| v.shot.is_some_and(|(_, r)| same(&r, &area))) {
-        let bmp = s.capture(area);
+    let area = if fading { whole } else { side };
+    let part = clip.left > area.left || clip.top > area.top || clip.right < area.right || clip.bottom < area.bottom;
+    S.with_borrow_mut(|v| v.dirty |= part && !v.ticking);
+    let inside = |a: &RECT, b: &RECT| {
+        a.left >= b.left && a.top >= b.top && a.right <= b.right && a.bottom <= b.bottom
+    };
+    if side.right <= side.left || side.bottom <= side.top {
+        if !fading {
+            return false;
+        }
+    }
+    if fading && inside(clip, &whole) && !out.bits.is_null() {
+        let shot = shot(s, whole);
+        if shot.bits.is_null() {
+            return false;
+        }
+        let (old, t) = S.with_borrow_mut(|v| {
+            let f = v.fade.as_mut().unwrap();
+            (f.0, *f.1.get_or_insert_with(Instant::now))
+        });
+        melt(out, &old, &shot, clip, (256. * ease(past(t, 260.))) as u16);
+    } else if sliding && inside(clip, &side) {
+        let shot = shot(s, side);
+        compose(dc, s, &shot, &side);
+        return true;
+    } else if sliding && inside(&side, clip) {
+        // Se dibuja todo una vez y de ahí sale la imagen del panel que se va a mover.
+        hold(true);
+        s.paint(dc, clip);
+        hold(false);
+        let image = Canvas::new(side.right - side.left, side.bottom - side.top);
+        let mem = CreateCompatibleDC(dc);
+        let old = SelectObject(mem, image.bmp);
+        BitBlt(mem, 0, 0, image.w, image.h, dc, side.left, side.top, SRCCOPY);
+        SelectObject(mem, old);
+        DeleteDC(mem);
         S.with_borrow_mut(|v| {
             v.drop_shot();
-            v.shot = Some((bmp, area));
+            v.shot = Some((image, side));
         });
-    }
-    let (shot, fade, still) = S.with_borrow_mut(|v| {
-        if let Some(f) = &mut v.fade {
-            f.3.get_or_insert_with(Instant::now);
-        }
-        (v.shot.unwrap().0, v.fade, v.still)
-    });
-    let (w, h) = (clip.right - clip.left, clip.bottom - clip.top);
-    let spot = (clip.left, clip.top, w, h);
-    if let Some((old, _, _, t)) = fade.filter(|_| area.left == 0) {
-        copy(dc, shot, spot, (clip.left, clip.top), 255);
-        let left = (254. * (1. - ease(t.map_or(0., |t| past(t, 260.))))) as u8;
-        copy(dc, old, spot, (clip.left, clip.top), left);
-        if clip.top < 44 {
-            s.draw_mark(dc);
-        }
+        compose(dc, s, &image, &side);
     } else {
-        // Lo que queda a la izquierda no se mueve, y el hueco enseña el fondo del panel.
-        let edge = area.left + still;
-        let shift = slide();
-        copy(dc, shot, (area.left, BAR, still, area.bottom - BAR), (0, 0), 255);
-        s.draw_pane(dc, rect(edge, BAR, shift, area.bottom - BAR));
-        copy(dc, shot, (edge + shift, BAR, area.right - edge - shift, area.bottom - BAR), (still, 0), 255);
+        return false;
+    }
+    if clip.top < 44 {
+        s.draw_mark(dc);
     }
     true
+}
+/// Imagen de `area`, hecha una sola vez por animación.
+unsafe fn shot(s: &Scene, area: RECT) -> Canvas {
+    let spot = |r: &RECT| (r.left, r.top, r.right, r.bottom);
+    if let Some((image, _)) = S.with_borrow(|v| v.shot.filter(|(_, r)| spot(r) == spot(&area))) {
+        return image;
+    }
+    let image = s.capture(area);
+    S.with_borrow_mut(|v| {
+        v.drop_shot();
+        v.shot = Some((image, area));
+    });
+    image
+}
+/// Lo que queda a la izquierda no se mueve, y el hueco enseña el fondo del panel.
+unsafe fn compose(dc: HDC, s: &Scene, shot: &Canvas, area: &RECT) {
+    S.with_borrow_mut(|v| {
+        if std::mem::take(&mut v.fresh) {
+            v.panel = Some(Instant::now());
+            v.dirty = false;
+        }
+    });
+    let still = still();
+    let edge = area.left + still;
+    let shift = slide();
+    let tall = area.bottom - BAR;
+    copy(dc, shot, (area.left, BAR, still, tall), (0, 0));
+    s.draw_pane(dc, rect(edge, BAR, shift, tall));
+    copy(dc, shot, (edge + shift, BAR, area.right - edge - shift, tall), (still, 0));
+}
+#[test]
+fn melts_exactly() {
+    let (a, b) = ([200u8; 40], [10u8; 40]);
+    let mut out = [0u8; 40];
+    blend(&mut out, &a, &b, 0);
+    assert_eq!(out, a);
+    blend(&mut out, &a, &b, 256);
+    assert_eq!(out, b);
+    blend(&mut out, &a, &b, 128);
+    assert_eq!(out, [105u8; 40]);
 }
 /// Avance de la carga. Crece con suavidad y desaparece al terminar.
 pub unsafe fn progress(hwnd: HWND, to: u8) {
@@ -244,16 +372,21 @@ pub fn bar() -> f32 {
 pub unsafe fn drop_fade() {
     S.with_borrow_mut(|s| {
         if let Some(old) = s.fade.take() {
-            DeleteObject(old.0);
+            old.0.free();
         }
         s.drop_shot();
     })
+}
+pub fn busy() -> bool {
+    S.with_borrow(|s| s.last.is_some())
 }
 pub unsafe fn tick(hwnd: HWND) {
     let hot = HOT.with(Cell::get);
     let (width, body, progress) = SCENE.with_borrow(|v| (v.width, v.body, if v.home { 0 } else { v.progress }));
     let mut areas: Vec<RECT> = vec![];
     let mut labels = vec![];
+    let pending = GetUpdateRect(hwnd, null_mut(), 0) != 0;
+    let (mut slid, mut faded) = (false, false);
     S.with_borrow_mut(|s| {
         let dt = s.last.replace(Instant::now()).map_or(16., |t| t.elapsed().as_secs_f32() * 1000.).min(60.);
         let mut busy = false;
@@ -268,29 +401,39 @@ pub unsafe fn tick(hwnd: HWND) {
         });
         if let Some((now, to)) = &mut s.mark {
             if now != to {
+                let from = *now;
                 *now += (*to - *now) * (1. - (-dt / 55.).exp());
                 if (*to - *now).abs() < 0.6 {
                     *now = *to
                 }
                 busy |= now != to;
-                areas.push(rect(0, 34, width, 8));
+                let (a, b) = (from.min(*now) as i32, from.max(*now) as i32);
+                areas.push(rect(a - 15, 36, b - a + 31, 3));
             }
         }
+        s.dirty |= pending || !labels.is_empty();
+        s.ticking = true;
         if let Some(t) = s.panel {
             areas.push(rect(body, BAR, width - body, 9999));
             if past(t, 190.) >= 1. {
-                s.panel = None;
-                s.drop_shot();
+                slid = true;
+                if s.dirty {
+                    s.panel = None;
+                    s.drop_shot();
+                }
             } else {
                 busy = true
             }
         }
-        if let Some((bmp, _, _, t)) = s.fade {
+        if let Some((image, t)) = s.fade {
             areas.push(rect(0, 0, width, 9999));
             if t.is_some_and(|t| past(t, 260.) >= 1.) {
-                DeleteObject(bmp);
-                s.fade = None;
-                s.drop_shot();
+                faded = true;
+                if s.dirty {
+                    image.free();
+                    s.fade = None;
+                    s.drop_shot();
+                }
             } else {
                 busy = true
             }
@@ -311,6 +454,24 @@ pub unsafe fn tick(hwnd: HWND) {
         // Cada zona por separado: juntas obligarían a dibujar todo lo que hay entre ellas.
         InvalidateRect(hwnd, &r, 0);
         UpdateWindow(hwnd);
+    }
+    // La última imagen ya está en pantalla y es la definitiva.
+    S.with_borrow_mut(|s| {
+        s.ticking = false;
+        if slid {
+            s.panel = None;
+        }
+        if faded {
+            if let Some((image, _)) = s.fade.take() {
+                image.free();
+            }
+        }
+        if slid || faded {
+            s.drop_shot();
+        }
+    });
+    if !busy() {
+        ui::rest();
     }
     WAIT.store(false, SeqCst);
 }

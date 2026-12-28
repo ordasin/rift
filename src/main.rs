@@ -90,6 +90,8 @@ enum Action {
     Library(bool),
     Clear,
     Downloads,
+    /// Es probable que se abra una web: el motor empieza a prepararse.
+    Warm,
     /// Se ha abierto RIFT otra vez: se enseña esta ventana.
     Raise,
     Changed(usize),
@@ -291,8 +293,9 @@ struct App {
     dirty: Cell<bool>,
     /// Desde cuándo espera la interfaz por un aviso de una página.
     stale: Option<Instant>,
-    /// Última distribución dibujada con una página: ancho, alto, tema y pestaña.
-    shown: Cell<(i32, i32, usize, usize)>,
+    /// Última distribución dibujada: ancho, alto, tema, borde del panel, fondo y si hay página.
+    shown: Cell<(i32, i32, usize, i32, usize, bool)>,
+    warm: Option<(Instant, Rc<RefCell<engine::Warm>>)>,
     /// Fijo hasta cerrar: WebView2 exige que todas las pestañas compartan opciones.
     args: String,
     /// Pestañas cerradas en esta sesión, solo en memoria.
@@ -553,8 +556,8 @@ impl App {
             .as_ref()
             .map(|v| engine::directions(v))
             .unwrap_or_default();
-        let changed = SCENE.with_borrow_mut(|s| {
-            let before = (std::mem::take(&mut s.labels), std::mem::take(&mut s.tabs), (s.gaming, s.down, s.color));
+        let (changed, turn) = SCENE.with_borrow_mut(|s| {
+            let before = (std::mem::take(&mut s.labels), std::mem::take(&mut s.tabs), (s.gaming, s.down, s.color), std::mem::take(&mut s.looks), s.progress);
             s.width = w;
             s.height = h;
             s.home = home;
@@ -858,30 +861,36 @@ impl App {
             let mark = s.labels.iter().find(|l| l.0.top == 4 && matches!(l.5, Select(n) if n == self.active));
             let mark = mark.map(|l| (l.0.left + l.0.right) as f32 / 2.);
             anim::placed(self.win.0, s.labels.len(), self.panel != 0, mark);
-            s.changes(&before.0, &before.1).filter(|_| before.2 == (s.gaming, s.down, s.color))
+            let zones = s.changes(&before.0, &before.1, &before.3);
+            let mut zones = zones.filter(|_| before.2 == (s.gaming, s.down, s.color));
+            if let Some(z) = zones.as_mut().filter(|_| before.4 != s.progress) {
+                z.push(rect(0, BAR - 3, w, 3));
+            }
+            (zones, s.turn)
         });
         if self.query.is_empty() {
             pop::hide(pop::LIST);
-        }
-        // Con una página abierta y la misma distribución, solo se dibuja lo que cambia en la barra.
-        let now = if t.view.is_some() && self.panel == 0 { (w, h, theme, t.id) } else { (0, 0, 0, 0) };
-        if self.shown.replace(now) == now && now.0 > 0 {
-            for r in changed.unwrap_or_else(|| vec![rect(0, 0, w, BAR)]) {
-                InvalidateRect(self.win.0, &r, 0);
-            }
-        } else {
-            InvalidateRect(self.win.0, null_mut(), 0);
         }
         if let Some(v) = &t.view {
             let inset = if IsZoomed(self.win.0) != 0 { 0 } else { 4 };
             let mut b = bounds(body - inset * 2, h - inset);
             b.position = wry::dpi::PhysicalPosition::new(inset, BAR).into();
             let _ = v.set_bounds(b);
-            if body < w {
-                // La zona que libera la página se dibuja ya, sin dejar un hueco negro.
-                InvalidateRect(self.win.0, &rect(body, BAR, w - body, h - BAR), 0);
-                UpdateWindow(self.win.0);
-            }
+        }
+        // Con la misma distribución solo se dibuja lo que cambia. El panel va aparte y ya,
+        // para no juntar su zona con la barra ni dejar un hueco negro donde estaba la página.
+        let page = t.view.is_some();
+        let now = (w, h, theme, if page { 0 } else { body }, turn, page);
+        if self.shown.replace(now) != now || changed.is_none() && !page {
+            InvalidateRect(self.win.0, null_mut(), 0);
+            return;
+        }
+        if body < w {
+            InvalidateRect(self.win.0, &rect(body, BAR, w - body, h - BAR), 0);
+            UpdateWindow(self.win.0);
+        }
+        for r in changed.unwrap_or_else(|| vec![rect(0, 0, w, BAR)]) {
+            InvalidateRect(self.win.0, &r, 0);
         }
     }
     /// Lista de sugerencias bajo el campo en el que se escribe. No mueve la página.
@@ -998,8 +1007,11 @@ impl App {
                 builder.with_additional_browser_args(&self.args)
             };
             let popup = self.popup.take();
-            let builder = match &popup {
-                Some(p) => builder.with_environment(p.env.clone()),
+            // Se suelta al final: cierra su vista vacía cuando la de verdad ya existe.
+            let warm = self.warm.take();
+            let ready = warm.as_ref().and_then(|w| w.1.borrow().env.clone());
+            let builder = match popup.as_ref().map(|p| p.env.clone()).or(ready) {
+                Some(env) => builder.with_environment(env),
                 None => builder,
             };
             let v = builder
@@ -1038,6 +1050,7 @@ impl App {
                     queue(Changed(id))
                 })
                 .build_as_child(&self.win);
+            drop(warm);
             if let Ok(v) = v {
                 if engine::attach(&v, id, self.filter.clone()).is_ok()
                     && match &popup {
@@ -1117,6 +1130,8 @@ impl App {
         }
         match a{
  NoneOp|Chart(_)|Clock=>return true,
+ Warm=>{let idle=self.warm.is_none()&&self.mini.is_none()&&self.tabs.iter().all(|t|t.view.is_none());
+ if idle&&!self.smoke&&!bench()&&!self.gaming(){self.warm=engine::warm(hwnd,&self.root.join("Profile"),&self.args).ok().map(|w|(Instant::now(),w));}return true},
  Raise=>{if IsIconic(hwnd)!=0{ShowWindow(hwnd,SW_RESTORE);}if cfg!(not(feature="probe")){SetForegroundWindow(hwnd);}return true},
  VideoFull(id,on)=>{if on{if self.tabs[i].id!=id{return true}self.enter_full(true)}else if self.full.as_ref().is_some_and(|f|f.id==id&&f.page){self.leave_full()}else{return true}},
  Wide=>{if self.full.is_some(){self.leave_full()}else{self.enter_full(false);if self.full.is_none(){return true}self.notify("Pulsa F11 para salir de la pantalla completa.")}},
@@ -1137,7 +1152,7 @@ impl App {
  let mut buf=[0u16;512];let n=GetWindowTextW(field,buf.as_mut_ptr(),512);
  let was=(self.query.is_empty(),self.searching);self.query=String::from_utf16_lossy(&buf[..n as usize]).trim_start().to_owned();self.searching=field==self.search;
  if was!=(self.query.is_empty(),self.searching){self.layout()}
- if !self.query.is_empty(){self.suggest()}
+ if !self.query.is_empty(){queue(Warm);self.suggest()}
  return true},
  Unlist=>{if !self.query.is_empty(){self.query.clear();self.layout()}return true},
  Quit=>{if self.mini.is_some(){ShowWindow(hwnd,SW_MINIMIZE);return true}return down::progress().is_some()&&!ask::confirm(hwnd,"Hay descargas en curso y se interrumpirán. ¿Cerrar RIFT?","Aceptar")},
@@ -1166,6 +1181,8 @@ impl App {
  self.meter.sample(&self.extra);
  self.manage_views();
  self.settle();
+ // Nadie abrió ninguna web: el motor se apaga y devuelve su memoria.
+ if self.warm.as_ref().is_some_and(|w|w.0.elapsed().as_secs()>=60){self.warm=None}
  self.update();
  if IsIconic(hwnd)!=0{return true}
  if old!=self.gaming(){self.layout();return true}
@@ -1200,7 +1217,7 @@ impl App {
  Pin=>{self.pinned=!self.pinned;SetWindowPos(hwnd,if self.pinned{HWND_TOPMOST}else{HWND_NOTOPMOST},0,0,0,0,SWP_NOMOVE|SWP_NOSIZE);},
  Game=>{if self.on("auto")&&self.meter.playing{self.config["auto"]=json!(false);self.manual=false;self.save();self.notify("Detección automática desactivada. Puedes volver a activarla en Ajustes.")}else{self.manual=!self.manual}},
  Protect=>self.tabs[i].protected=!self.tabs[i].protected,
- Section(n)=>{self.section.set(n);self.scroll.set(0);self.layout();anim::turn(hwnd);return true},
+ Section(n)=>{self.section.set(n);self.scroll.set(0);anim::turn(hwnd);self.layout();return true},
  Settings=>{self.panel=if self.panel==3{0}else{3};self.scroll.set(0)},
  Scroll(d)=>{if matches!(self.panel,2|3){self.scroll.set(self.scroll.get().saturating_add_signed(d as isize));self.layout();}return true},
  Toggle(k)=>{self.query.clear();self.config[k]=json!(!self.on(k));self.filter.on.set(self.on("ads"));if k=="full_video"||k=="ultra"{for t in &self.tabs{self.tune(t,false)}if let Some(m)=&self.mini{self.tune(&m.tab,true)}}self.save();},
@@ -1439,6 +1456,7 @@ fn main() {
             dirty: Cell::new(false),
             stale: None,
             shown: Cell::default(),
+            warm: None,
         };
         app.filter.on.set(app.on("ads"));
         let _ = app.filter.list.set(block::domains(

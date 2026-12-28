@@ -55,13 +55,13 @@ pub fn past(t: Instant, ms: f32) -> f32 {
     (t.elapsed().as_secs_f32() * 1000. / ms).min(1.)
 }
 /// Sigue el refresco del monitor en el que está la ventana, sea cual sea.
-struct Pace {
+pub struct Pace {
     screen: D3DKMT_WAITFORVERTICALBLANKEVENT,
     ok: bool,
     quick: u32,
 }
 impl Pace {
-    unsafe fn new(hwnd: HWND) -> Self {
+    pub unsafe fn new(hwnd: HWND) -> Self {
         let mut info: MONITORINFOEXW = std::mem::zeroed();
         info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
         let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
@@ -77,7 +77,7 @@ impl Pace {
         };
         Self { screen, ok, quick: 0 }
     }
-    unsafe fn wait(&mut self) {
+    pub unsafe fn wait(&mut self) {
         let begun = Instant::now();
         if !self.ok || D3DKMTWaitForVerticalBlankEvent(&self.screen) != 0 {
             windows_sys::Win32::Graphics::Dwm::DwmFlush();

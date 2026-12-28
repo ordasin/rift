@@ -6,6 +6,7 @@ mod design;
 mod down;
 mod engine;
 mod import;
+mod install;
 mod lang;
 mod scene;
 mod seek;
@@ -16,6 +17,7 @@ mod perf;
 mod pop;
 mod session;
 mod settings;
+mod setup;
 mod stage;
 mod sites;
 mod ui;
@@ -160,6 +162,7 @@ enum Action {
     ImportMenu,
     Import(PathBuf),
     MakeDefault,
+    Install,
     WebMenu(Rc<engine::PageMenu>),
     SiteNew,
     SiteTab(usize),
@@ -1102,7 +1105,9 @@ impl App {
         }
         if failed {
             *t = Tab::default();
-            self.alert("No se pudo iniciar WebView2. Comprueba el runtime de Microsoft Edge.");
+            if !install::engine_missing(self.win.0) {
+                self.alert("No se pudo iniciar WebView2. Comprueba el runtime de Microsoft Edge.");
+            }
         }
         let t = &self.tabs[self.active];
         if self.last_url != t.url || focus {
@@ -1245,6 +1250,7 @@ impl App {
  Engines=>{let now=self.num("engine");menu(hwnd,seek::ALL.iter().enumerate().map(|(n,e)|(format!("{}   {}",if n==now{"●"}else{"○"},e.0),Set("engine",n))).collect());return true},
  ImportMenu=>{self.import_menu();return true},
  Import(path)=>{self.import(&path)},
+ Install=>{self.install()},
  MakeDefault=>{self.notify(if system::make_default(){"Elige RIFT en la ventana de Windows que se acaba de abrir."}else{"Windows no ha dejado registrar RIFT como navegador."})},
  Go(s)=>{if !s.trim().is_empty(){SetWindowTextW(self.search,wide("").as_ptr());let u=address(&s);let t=&mut self.tabs[i];if let Some(v)=&t.view{if v.load_url(&u).is_err(){self.notify("Dirección no válida.");return true}}else{t.url=u}focus=true}},
  Back|Forward|Reload=>{if let Some(v)=&self.tabs[i].view{let _=match a{Back=>v.go_back(),Forward=>v.go_forward(),_=>v.reload()};}},
@@ -1339,12 +1345,16 @@ fn main() {
             PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap()).join("Rift/0.2")
         };
         fs::create_dir_all(&root).unwrap();
-        let lock = session::lock(&root);
+        let mut lock = session::lock(&root);
         // Un cierre inesperado deja aquí su motivo. No sale del equipo.
         let report = root.join("errores.txt");
         std::panic::set_hook(Box::new(move |e| {
             let _ = fs::write(&report, format!("RIFT {}\r\n{e}\r\n", env!("CARGO_PKG_VERSION")));
         }));
+        if std::env::args().any(|a| a == "--uninstall") {
+            install::uninstall(&root, lock);
+            return;
+        }
         let link = system::argument();
         // Con RIFT ya abierto se usa esa ventana: dos a la vez gastarían el doble y se pisarían los ajustes.
         if lock.is_none() && system::hand_over(&root, link.as_deref().unwrap_or("")) {
@@ -1378,8 +1388,17 @@ fn main() {
             // Ajustes ilegibles: se apartan en lugar de escribir encima.
             let _ = fs::rename(root.join("state.json"), root.join("state-roto.json"));
         }
-        let config = config
+        let broken = saved.is_some() && config.is_none();
+        let mut config = config
             .unwrap_or_else(|| json!({"ads":true,"auto":true,"record":true,"meter":true,"idle":5}));
+        if broken {
+            // No es la primera vez: no hay que volver a ofrecer la instalación.
+            config["setup"] = json!(true);
+        }
+        lang::set(config["lang"].as_u64().unwrap_or(0) as usize);
+        if !smoke && !bench() && !install::offer(&root, &mut config, &mut lock) {
+            return;
+        }
         let module = GetModuleHandleW(null_mut());
         let class = wide("RiftNative05");
         let wc = WNDCLASSW {
@@ -1504,6 +1523,7 @@ fn main() {
                 app.news = Some(lang::fill("RIFT se ha actualizado a la versión {}.", &[env!("CARGO_PKG_VERSION")]));
             }
             system::refresh();
+            install::refresh();
         }
         if let Some(u) = link {
             queue(External(u));

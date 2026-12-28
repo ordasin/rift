@@ -3,10 +3,10 @@ use super::*;
 use windows_sys::Win32::System::{DataExchange::COPYDATASTRUCT, Registry::*};
 
 /// La compilación de pruebas usa otro nombre para no tocar el registro de verdad.
-const NAME: &str = if cfg!(feature = "probe") { "RIFT-prueba" } else { "RIFT" };
+pub const NAME: &str = if cfg!(feature = "probe") { "RIFT-prueba" } else { "RIFT" };
 const LINK: usize = 0x52494654;
 
-unsafe fn write(key: &str, name: &str, text: &str) -> bool {
+pub unsafe fn write(key: &str, name: &str, text: &str) -> bool {
     let data = wide(text);
     RegSetKeyValueW(
         HKEY_CURRENT_USER,
@@ -17,7 +17,21 @@ unsafe fn write(key: &str, name: &str, text: &str) -> bool {
         data.len() as u32 * 2,
     ) == 0
 }
-unsafe fn read(key: &str, name: &str) -> Option<String> {
+pub unsafe fn write_number(key: &str, name: &str, n: u32) -> bool {
+    RegSetKeyValueW(
+        HKEY_CURRENT_USER,
+        wide(key).as_ptr(),
+        wide(name).as_ptr(),
+        REG_DWORD,
+        &n as *const u32 as _,
+        4,
+    ) == 0
+}
+/// Quita la clave y lo que cuelga de ella.
+pub unsafe fn delete(key: &str) {
+    RegDeleteTreeW(HKEY_CURRENT_USER, wide(key).as_ptr());
+}
+pub unsafe fn read(key: &str, name: &str) -> Option<String> {
     let mut b = [0u16; 1024];
     let mut size = 2048;
     (RegGetValueW(
@@ -32,7 +46,9 @@ unsafe fn read(key: &str, name: &str) -> Option<String> {
         .then(|| String::from_utf16_lossy(&b[..(size as usize / 2).saturating_sub(1)]))
 }
 fn command() -> Option<(String, String)> {
-    let exe = std::env::current_exe().ok()?.to_string_lossy().into_owned();
+    // Con RIFT instalado, los enlaces son siempre para esa copia.
+    let exe = install::home().or_else(|| std::env::current_exe().ok())?;
+    let exe = exe.to_string_lossy().into_owned();
     Some((format!("\"{exe}\" \"%1\""), format!("{exe},0")))
 }
 /// Presenta RIFT a Windows. Elegirlo como predeterminado solo puede hacerlo el usuario.
@@ -74,6 +90,21 @@ pub unsafe fn refresh() {
             register();
         }
     }
+}
+/// Retira la presentación si es la de `exe`; la de otra copia de RIFT no se toca.
+pub unsafe fn unregister(exe: &std::path::Path) {
+    let open = read(&format!("Software\\Classes\\{NAME}URL\\shell\\open\\command"), "");
+    let own = format!("\"{}\"", exe.to_string_lossy()).to_lowercase();
+    if !open.is_some_and(|o| o.to_lowercase().starts_with(&own)) {
+        return;
+    }
+    delete(&format!("Software\\Classes\\{NAME}URL"));
+    delete(&format!("Software\\Clients\\StartMenuInternet\\{NAME}"));
+    RegDeleteKeyValueW(
+        HKEY_CURRENT_USER,
+        wide("Software\\RegisteredApplications").as_ptr(),
+        wide(NAME).as_ptr(),
+    );
 }
 pub unsafe fn make_default() -> bool {
     if !register() {

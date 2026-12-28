@@ -49,6 +49,7 @@ fn glyph(name: &str) -> &'static str {
         "Borrar historial…" => "\u{e74d}",
         "Suma de procesos" => "\u{e950}",
         "Atajos y ayuda" => "\u{e765}",
+        "Instalar RIFT" => "\u{e896}",
         _ => "",
     }
 }
@@ -102,6 +103,7 @@ fn about(name: &str) -> &'static str {
         "Actualizar solo" => "Busca versiones nuevas cada 3 horas",
         "Versión" => "La que estás usando",
         "Atajos y ayuda" => "Todas las teclas de RIFT",
+        "Instalar RIFT" => "Accesos directos y desinstalador",
         _ => "",
     }
 }
@@ -227,6 +229,12 @@ impl App {
                 None => env!("CARGO_PKG_VERSION").into(),
             }),
             NoneOp,
+        );
+        let done = install::here();
+        add(
+            "Instalar RIFT",
+            value(if done { "Sí" } else { "›" }.into()),
+            Install,
         );
         add("Atajos y ayuda", open(), Help);
         rows

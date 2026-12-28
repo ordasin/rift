@@ -51,6 +51,9 @@ pub fn set(choice: usize) -> bool {
     MAP.set(if n == 0 { HashMap::new() } else { load(n) });
     true
 }
+pub fn index() -> usize {
+    NOW.with(Cell::get)
+}
 pub fn code() -> &'static str {
     ALL[NOW.with(Cell::get)].1
 }

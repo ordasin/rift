@@ -4,7 +4,7 @@
 
 RIFT es un navegador experimental escrito en Rust para quienes quieren consultar una guía, mantener música de fondo o tener varias pestañas abiertas mientras juegan. Su función principal es **suspender las páginas ocultas y dejar que el usuario elija cuáles deben seguir activas**.
 
-[Descargar RIFT 0.8.5 para Windows x64](https://github.com/ordasin/rift/releases/download/v0.8.5/RIFT-0.8.5.exe) · [Notas de la versión](https://github.com/ordasin/rift/releases/tag/v0.8.5) · [Informar de un problema](https://github.com/ordasin/rift/issues)
+[Descargar RIFT 0.8.6 para Windows x64](https://github.com/ordasin/rift/releases/download/v0.8.6/RIFT-0.8.6.exe) · [Notas de la versión](https://github.com/ordasin/rift/releases/tag/v0.8.6) · [Informar de un problema](https://github.com/ordasin/rift/issues)
 
 [Ver las capturas de RIFT](docs/galeria.md) · [Novedades y correcciones](CHANGELOG.md)
 
@@ -32,6 +32,7 @@ RIFT es un navegador experimental escrito en Rust para quienes quieren consultar
 | **Importar favoritos** | Copia los de Chrome, Edge, Brave, Vivaldi y Opera sin modificarlos. | **⚙ → Importar favoritos** |
 | **Navegador predeterminado** | Registra RIFT en Windows y abre la ventana donde puedes elegirlo. | **⚙ → Navegador predeterminado** |
 | **Actualización automática** | Descarga la versión nueva, comprueba su huella SHA-256 y la usa al volver a abrir RIFT. Avisa cuando está lista y cuando ya se ha actualizado. | **⚙ → Actualizar solo** |
+| **Instalación opcional** | Crea los accesos directos y un desinstalador, sin permisos de administrador. También funciona sin instalar. | Al abrir RIFT por primera vez o **⚙ → Instalar RIFT** |
 | **Diez idiomas** | Sigue el idioma de Windows y se puede cambiar al momento. | **⚙ → Idioma** |
 | **Traducir la página** | Abre la versión de Google Traductor en otra pestaña. | Clic derecho en la página |
 | **Descargas** | Progreso, cancelar, reintentar y abrir el archivo o su carpeta. | Ctrl + J |
@@ -76,7 +77,7 @@ Pulsa **Personalizar** en la esquina inferior derecha de una pestaña nueva. El 
 
 ## Primeros pasos
 
-1. Necesitas Windows x64 y [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). Si ya tienes el runtime, basta con descargar y ejecutar **RIFT-0.8.5.exe**. El binario es experimental y no lleva firma digital, así que Windows puede mostrar un aviso de editor desconocido. Incluye en sus propiedades el autor y la versión.
+1. Necesitas Windows x64 y [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). Si ya tienes el runtime, basta con descargar y ejecutar **RIFT-0.8.6.exe**. El binario es experimental y no lleva firma digital, así que Windows puede mostrar un aviso de editor desconocido. Incluye en sus propiedades el autor y la versión.
 2. Escribe una dirección o una búsqueda. El inicio incluye accesos a Discord, YouTube, Twitch y Steam.
 3. En una pestaña que deba seguir funcionando, pulsa **Proteger**. Es recomendable para llamadas, descargas y formularios importantes.
 4. Activa **Gaming** o abre un juego reconocido. Las pestañas que WebView2 consiga suspender mostrarán **Zz**. Selecciona una para reanudarla.
@@ -85,7 +86,7 @@ Pulsa **Personalizar** en la esquina inferior derecha de una pestaña nueva. El 
 Puedes contrastar el archivo descargado con la huella SHA-256 publicada en las notas de versión mediante PowerShell.
 
 ~~~powershell
-Get-FileHash .\RIFT-0.8.5.exe -Algorithm SHA256
+Get-FileHash .\RIFT-0.8.6.exe -Algorithm SHA256
 ~~~
 
 ## YouTube en una ventana flotante
@@ -187,8 +188,8 @@ En una comparación local de la versión 0.3 en la portada de YouTube con perfil
 Ejecuta cada variante por separado en una carpeta con permiso de escritura. Cada prueba abre la portada de YouTube con un perfil temporal, registra muestras cada tres segundos y se cierra. La primera fila corresponde al estado previo a la navegación. Los registros se amplían en cada ejecución y los perfiles de prueba quedan en la carpeta temporal de Windows.
 
 ~~~powershell
-Start-Process .\RIFT-0.8.5.exe -ArgumentList '--base' -Wait
-Start-Process .\RIFT-0.8.5.exe -ArgumentList '--bench' -Wait
+Start-Process .\RIFT-0.8.6.exe -ArgumentList '--base' -Wait
+Start-Process .\RIFT-0.8.6.exe -ArgumentList '--bench' -Wait
 Get-Content .\base.log, .\eco.log
 ~~~
 
@@ -210,6 +211,8 @@ RIFT usa el motor de Microsoft Edge WebView2, basado en Chromium. Rust gestiona 
 | [scene.rs](src/scene.rs) | Fondos dibujados y cristal. |
 | [anim.rs](src/anim.rs) | Animaciones. |
 | [stage.rs](src/stage.rs) | Movimiento del inicio al abrir y cerrar paneles. |
+| [install.rs](src/install.rs) | Instalación, accesos directos y desinstalación. |
+| [setup.rs](src/setup.rs) | Ventana para instalar y desinstalar. |
 | [seek.rs](src/seek.rs) | Buscadores. |
 | [import.rs](src/import.rs) | Favoritos de otros navegadores. |
 | [system.rs](src/system.rs) | Registro como navegador y enlaces de otros programas. |

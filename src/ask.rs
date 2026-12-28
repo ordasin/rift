@@ -157,7 +157,12 @@ unsafe fn run(owner: HWND, text: &str, yes: &str, no: Option<&str>, input: Optio
     };
     RegisterClassW(&wc);
     let mut o = RECT::default();
-    GetWindowRect(owner, &mut o);
+    if owner.is_null() {
+        // Sin ventana detrás, al centro de la pantalla.
+        (o.right, o.bottom) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+    } else {
+        GetWindowRect(owner, &mut o);
+    }
     let hwnd = CreateWindowExW(
         0,
         class.as_ptr(),
@@ -199,6 +204,9 @@ unsafe fn run(owner: HWND, text: &str, yes: &str, no: Option<&str>, input: Optio
     }
     EnableWindow(owner, 0);
     ShowWindow(hwnd, SW_SHOW);
+    if owner.is_null() {
+        SetForegroundWindow(hwnd);
+    }
     SetFocus(if edit.is_null() { hwnd } else { edit });
     let mut msg = MSG::default();
     let yes = loop {

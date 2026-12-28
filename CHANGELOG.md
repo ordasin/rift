@@ -1,5 +1,14 @@
 # Cambios de RIFT
 
+## 0.8.6 · RIFT se instala solo
+
+- **Ventana de instalación** la primera vez que se abre, con dos opciones: **Instalar** o **Usar sin instalar**. No pide permisos de administrador.
+- Al instalarse, RIFT aparece en el menú Inicio, en el escritorio si quieres y en Aplicaciones de Windows.
+- **Desinstalador propio.** Conserva tus datos salvo que pidas borrarlos.
+- Selector con los diez idiomas en la propia ventana.
+- También se puede instalar más tarde desde **⚙ → Información → Instalar RIFT**.
+- Si falta WebView2, RIFT ofrece ir a la descarga oficial de Microsoft.
+
 ## 0.8.5 · Movimiento continuo
 
 - Al abrir o cerrar un panel en el inicio, el logo, el buscador y los accesos **se desplazan hasta su sitio** en vez de saltar.

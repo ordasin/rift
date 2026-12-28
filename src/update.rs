@@ -39,6 +39,10 @@ fn parts(v: &str) -> Option<[u32; 3]> {
 fn newer(tag: &str) -> bool {
     parts(tag).is_some_and(|t| Some(t) > parts(env!("CARGO_PKG_VERSION")))
 }
+/// ¿Es `v` anterior a esta versión?
+pub fn before(v: &str) -> bool {
+    parts(v) < parts(env!("CARGO_PKG_VERSION"))
+}
 fn sha256(data: &[u8]) -> Option<String> {
     let mut out = [0u8; 32];
     let ok = unsafe {
@@ -270,6 +274,8 @@ fn versions() {
     for old in ["v0.6.0", env!("CARGO_PKG_VERSION"), "", "v99", "nueva", "v99.0.0.1", "v99.0.0-beta"] {
         assert!(!newer(old), "{old}");
     }
+    assert!(before("0.6.0") && before("rota"));
+    assert!(!before(env!("CARGO_PKG_VERSION")) && !before("99.0.0"));
 }
 #[test]
 fn only_own_files() {

@@ -157,12 +157,13 @@ fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 /// Restos de la actualización anterior: si RIFT ha arrancado, la versión vieja ya no hace falta.
-pub fn clean() {
-    if let Ok(exe) = std::env::current_exe() {
-        for e in ["old", "new"] {
-            let _ = fs::remove_file(exe.with_extension(e));
-        }
-    }
+/// Dice si esta es la primera vez que se abre después de actualizarse.
+pub fn clean() -> bool {
+    std::env::current_exe().is_ok_and(|exe| sweep(&exe))
+}
+fn sweep(exe: &std::path::Path) -> bool {
+    let _ = fs::remove_file(exe.with_extension("new"));
+    fs::remove_file(exe.with_extension("old")).is_ok()
 }
 /// Pone la versión nueva en el sitio de esta. Windows deja renombrar un programa en marcha.
 fn swap(exe: &std::path::Path, sha: &str) -> bool {
@@ -188,6 +189,21 @@ pub fn finish(ready: &Option<(String, String)>) {
     }
 }
 impl App {
+    /// El aviso espera a que haya alguien delante: ni minimizado, ni jugando, ni a pantalla completa.
+    pub unsafe fn tell_news(&mut self) {
+        let hwnd = self.win.0;
+        if self.news.is_some()
+            && self.in_front()
+            && self.full.is_none()
+            && !self.gaming()
+            && IsWindowVisible(hwnd) != 0
+            && IsIconic(hwnd) == 0
+        {
+            if let Some(s) = self.news.take() {
+                pop::toast(hwnd, &s);
+            }
+        }
+    }
     /// Una vez al día y nunca durante una partida.
     pub unsafe fn update(&mut self) {
         if let Some(news) = NEWS.lock().ok().and_then(|mut n| n.take()) {
@@ -197,19 +213,19 @@ impl App {
                     self.save();
                 }
                 News::Ready(version, sha) => {
-                    queue(Notice(lang::fill(
+                    self.news = Some(lang::fill(
                         "RIFT {} está listo. Se usará la próxima vez que lo abras.",
                         &[&version],
-                    )));
+                    ));
                     self.ready = Some((version, sha));
                 }
                 News::Blocked(version) => {
                     self.config["checked"] = json!(now());
                     self.save();
-                    queue(Notice(lang::fill(
+                    self.news = Some(lang::fill(
                         "Hay una versión nueva ({}), pero RIFT no puede escribir en su carpeta.",
                         &[&version],
-                    )));
+                    ));
                 }
             }
             return;
@@ -270,6 +286,8 @@ fn swaps_only_if_verified() {
     assert!(swap(&exe, &sha));
     assert_eq!(fs::read(&exe).unwrap(), new);
     assert_eq!(fs::read(exe.with_extension("old")).unwrap(), b"vieja");
+    // El aviso de «actualizado» sale una sola vez.
+    assert!(sweep(&exe) && !sweep(&exe));
     fs::remove_dir_all(dir).unwrap();
 }
 /// Usa la red: `cargo test -- --ignored`.

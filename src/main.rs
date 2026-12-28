@@ -303,6 +303,8 @@ struct App {
     /// Versión nueva ya comprobada, con su huella.
     ready: Option<(String, String)>,
     asked: Option<Instant>,
+    /// Aviso sobre versiones pendiente de enseñar.
+    news: Option<String>,
     full: Option<Full>,
     popup: Option<Rc<engine::Popup>>,
 }
@@ -1185,6 +1187,7 @@ impl App {
  if self.warm.as_ref().is_some_and(|w|w.0.elapsed().as_secs()>=60){self.warm=None}
  self.update();
  if IsIconic(hwnd)!=0{return true}
+ self.tell_news();
  if old!=self.gaming(){self.layout();return true}
  if self.panel==1{
  SCENE.with_borrow_mut(|s|{s.samples.clone_from(&self.meter.samples);let body=s.body;for (i,l) in s.labels.iter().enumerate(){if let Some(Some(settings::Side::Value(v)))=s.rows.get_mut(&i){if l.1==tr("Memoria"){*v=format!("{} MiB",self.meter.private>>20)}else if l.1==tr("Procesador"){*v=format!("{:.1} %",self.meter.cpu)}}}
@@ -1426,6 +1429,7 @@ fn main() {
             closed: vec![],
             ready: None,
             asked: None,
+            news: None,
             full: None,
             popup: None,
             panel: 0,
@@ -1465,7 +1469,9 @@ fn main() {
         app.rescue();
         app.site_icons();
         if app.lock.is_some() && !smoke && !bench() {
-            update::clean();
+            if update::clean() {
+                app.news = Some(lang::fill("RIFT se ha actualizado a la versión {}.", &[env!("CARGO_PKG_VERSION")]));
+            }
             system::refresh();
         }
         if let Some(u) = link {

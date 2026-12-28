@@ -1,5 +1,10 @@
 # Cambios de RIFT
 
+## 0.8.3 · Avisos de actualización
+
+- RIFT se sigue actualizando solo y ahora **avisa al terminar**: la primera vez que se abre la versión nueva, dice a cuál se ha actualizado.
+- El aviso de que hay una versión lista ya no se pierde. Si RIFT está minimizado, detrás de otra ventana, a pantalla completa o en una partida, espera a que vuelvas.
+
 ## 0.8.2 · A los hercios de tu monitor
 
 ### Fluidez

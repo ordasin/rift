@@ -1,5 +1,13 @@
 # Cambios de RIFT
 
+## 0.8.7 · Descargas que no se quedan paradas
+
+- Los programas (`.exe` y similares) que SmartScreen retiene ya no se quedan parados al 100 %: RIFT pregunta si quieres conservarlos o descartarlos. Si cierras la pregunta, quedan como «Retenida · Revisar».
+- Las descargas que se abren en otra pestaña o ventana muestran su avance y terminan.
+- Si una web quiere bajar varios archivos, RIFT pregunta si se lo permites. Antes la pregunta no se veía y las descargas se paraban.
+- Cerrar una pestaña ya no corta la descarga que salió de ella.
+- Si el servidor corta la conexión, los reintentos ya no crean filas repetidas en el panel.
+
 ## 0.8.6 · RIFT se instala solo
 
 - **Ventana de instalación** la primera vez que se abre, con dos opciones: **Instalar** o **Usar sin instalar**. No pide permisos de administrador.

@@ -13,8 +13,13 @@ struct Box {
     hot: Option<usize>,
     color: u32,
     answer: Option<bool>,
+    /// Se ha cerrado sin pulsar ningún botón.
+    shut: bool,
 }
-thread_local! {static NOW: RefCell<Option<Box>> = const { RefCell::new(None) };}
+thread_local! {
+    static NOW: RefCell<Option<Box>> = const { RefCell::new(None) };
+    static SHUT: Cell<bool> = const { Cell::new(false) };
+}
 
 unsafe fn paint(hwnd: HWND, dc: HDC) {
     let mut r = RECT::default();
@@ -48,6 +53,13 @@ unsafe fn paint(hwnd: HWND, dc: HDC) {
         SelectObject(dc, old);
         DeleteObject(body);
         DeleteObject(bold);
+    });
+}
+fn close() {
+    NOW.with_borrow_mut(|b| {
+        if let Some(b) = b {
+            (b.answer, b.shut) = (Some(false), true);
+        }
     });
 }
 fn answer(yes: bool) {
@@ -104,7 +116,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> is
             GetStockObject(DC_BRUSH) as isize
         }
         WM_CLOSE => {
-            answer(false);
+            close();
             0
         }
         _ => DefWindowProcW(hwnd, msg, wp, lp),
@@ -145,6 +157,7 @@ unsafe fn run(owner: HWND, text: &str, yes: &str, no: Option<&str>, input: Optio
         hot: None,
         color: SCENE.with_borrow(|s| s.color),
         answer: None,
+        shut: false,
     }));
     let module = GetModuleHandleW(null_mut());
     let class = wide("RiftAsk");
@@ -220,7 +233,7 @@ unsafe fn run(owner: HWND, text: &str, yes: &str, no: Option<&str>, input: Optio
         if msg.message == WM_KEYDOWN && (msg.hwnd == hwnd || msg.hwnd == edit) {
             match msg.wParam {
                 13 => answer(true),
-                27 => answer(false),
+                27 => close(),
                 _ => {}
             }
             if matches!(msg.wParam, 13 | 27) {
@@ -240,11 +253,16 @@ unsafe fn run(owner: HWND, text: &str, yes: &str, no: Option<&str>, input: Optio
     EnableWindow(owner, 1);
     DestroyWindow(hwnd);
     DeleteObject(f);
-    NOW.set(None);
+    SHUT.set(NOW.take().is_none_or(|b| b.shut));
     yes.then_some(typed)
 }
 pub unsafe fn confirm(owner: HWND, text: &str, yes: &str) -> bool {
     run(owner, text, yes, Some("Cancelar"), None).is_some()
+}
+/// Dos salidas y ninguna si se cierra. Intro elige la primera.
+pub unsafe fn pick(owner: HWND, text: &str, first: &str, second: &str) -> Option<bool> {
+    let yes = run(owner, text, first, Some(second), None).is_some();
+    (yes || !SHUT.get()).then_some(yes)
 }
 pub unsafe fn tell(owner: HWND, text: &str) {
     run(owner, text, "Aceptar", None, None);

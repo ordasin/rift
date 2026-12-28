@@ -1227,6 +1227,10 @@ TrackMouseEvent(&mut track);
             anim::tick(hwnd);
             0
         }
+        WM_TIMER if wp == 78 => {
+            queue(Action::Watch);
+            0
+        }
         WM_TIMER if wp == 77 => {
             queue(Action::Tick);
             0

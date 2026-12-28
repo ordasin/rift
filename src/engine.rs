@@ -157,6 +157,43 @@ impl Drop for Popup {
         }
     }
 }
+/// La pestaña se ha cerrado, pero su descarga sigue: sin página ni sonido.
+pub fn retire(v: &WebView) {
+    let _ = v.set_visible(false);
+    unsafe {
+        if let Ok(w8) = v.webview().cast::<ICoreWebView2_8>() {
+            let _ = w8.SetIsMuted(true);
+        }
+    }
+    let _ = v.load_url("about:blank");
+}
+/// Una página quiere bajar varios archivos seguidos. Sin respuesta, el motor para todas sus descargas.
+pub struct Permit {
+    pub site: String,
+    args: ICoreWebView2PermissionRequestedEventArgs,
+    wait: ICoreWebView2Deferral,
+}
+impl Permit {
+    pub unsafe fn answer(&self, yes: bool) {
+        let _ = decide(&self.args, yes);
+    }
+}
+impl Drop for Permit {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = self.wait.Complete();
+        }
+    }
+}
+unsafe fn decide(a: &ICoreWebView2PermissionRequestedEventArgs, yes: bool) -> windows::core::Result<()> {
+    if !yes {
+        // Un «no» vale para esta vez: guardado, el sitio no volvería a descargar nunca.
+        if let Ok(a3) = a.cast::<ICoreWebView2PermissionRequestedEventArgs3>() {
+            a3.SetSavesInProfile(false)?;
+        }
+    }
+    a.SetState(if yes { COREWEBVIEW2_PERMISSION_STATE_ALLOW } else { COREWEBVIEW2_PERMISSION_STATE_DENY })
+}
 pub unsafe fn attach(v: &WebView, id: usize, filter: Rc<Filter>) -> windows::core::Result<()> {
     let web = v.webview();
     let env = v.environment();
@@ -255,6 +292,31 @@ pub unsafe fn attach(v: &WebView, id: usize, filter: Rc<Filter>) -> windows::cor
     // Enlaces a otra ventana: pestaña nueva. Sin un clic del usuario o hacia anuncios, nada.
     let rules = filter.clone();
     let home = env.clone();
+    web.add_PermissionRequested(
+        &PermissionRequestedEventHandler::create(Box::new(move |_, args| {
+            let Some(a) = args else {
+                return Ok(());
+            };
+            let mut kind = COREWEBVIEW2_PERMISSION_KIND_UNKNOWN_PERMISSION;
+            a.PermissionKind(&mut kind)?;
+            if kind != COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS {
+                return Ok(());
+            }
+            let mut asked = windows::core::BOOL(0);
+            a.IsUserInitiated(&mut asked)?;
+            if asked.as_bool() {
+                return decide(&a, true);
+            }
+            let mut uri = PWSTR::null();
+            a.Uri(&mut uri)?;
+            let uri = take_pwstr(uri);
+            let site = Url::parse(&uri).ok().and_then(|u| u.host_str().map(str::to_owned)).unwrap_or(uri);
+            let wait = a.GetDeferral()?;
+            queue(Action::Permit(Rc::new(Permit { site, args: a, wait })));
+            Ok(())
+        })),
+        &mut token,
+    )?;
     web.add_NewWindowRequested(
         &NewWindowRequestedEventHandler::create(Box::new(move |sender, args| {
             let Some(a) = args else {
@@ -288,6 +350,7 @@ pub unsafe fn attach(v: &WebView, id: usize, filter: Rc<Filter>) -> windows::cor
     }
     web.add_WindowCloseRequested(
         &WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
+            down::lose(id);
             queue(Action::Shut(id));
             Ok(())
         })),

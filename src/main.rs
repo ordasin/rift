@@ -127,6 +127,12 @@ enum Action {
     Float,
     Dock,
     Download(usize, bool),
+    /// Una página pide descargar varios archivos.
+    Permit(Rc<engine::Permit>),
+    /// Revisa las descargas en curso.
+    Watch,
+    /// Una descarga espera a que se decida si se conserva.
+    Held(usize),
     Hibernate,
     Boost,
     Vault,
@@ -303,6 +309,8 @@ struct App {
     /// Fijo hasta cerrar: WebView2 exige que todas las pestañas compartan opciones.
     args: String,
     /// Pestañas cerradas en esta sesión, solo en memoria.
+    /// Pestañas cerradas cuya descarga no ha terminado.
+    leaving: Vec<Tab>,
     closed: Vec<(String, String)>,
     /// Versión nueva ya comprobada, con su huella.
     ready: Option<(String, String)>,
@@ -1174,9 +1182,9 @@ impl App {
  VideoFull(id,on)=>{if on{if self.tabs[i].id!=id{return true}self.enter_full(true)}else if self.full.as_ref().is_some_and(|f|f.id==id&&f.page){self.leave_full()}else{return true}},
  Wide=>{if self.full.is_some(){self.leave_full()}else{self.enter_full(false);if self.full.is_none(){return true}self.notify("Pulsa F11 para salir de la pantalla completa.")}},
  Popup(id,s,p)=>{let private=self.tabs.iter().chain(self.mini.iter().map(|m|&m.tab)).any(|t|t.id==id&&t.private);self.popup=Some(p);self.active=self.tabs.len();self.tabs.push(Tab{url:s,opener:id,private,..Default::default()});focus=true},
- Shut(id)=>{if let Some(n)=self.tabs.iter().position(|t|t.id==id){if self.tabs[n].fixed{self.tabs[n].unload();if n==i{self.active=self.tabs.len();self.tabs.push(Tab::default())}}else{self.tabs[n].downloads=0;queue(Close(n));return true}}else{return true}},
+ Shut(id)=>{if let Some(n)=self.tabs.iter().position(|t|t.id==id){if self.tabs[n].fixed{self.tabs[n].unload();if n==i{self.active=self.tabs.len();self.tabs.push(Tab::default())}}else{queue(Close(n));return true}}else{return true}},
  Crashed=>{if self.tabs.iter().all(|t|t.view.is_none())&&self.mini.is_none(){return true}
- if let Some(m)=&mut self.mini{m.tab.unload();}self.dock();for t in &mut self.tabs{t.unload();t.downloads=0;}
+ if let Some(m)=&mut self.mini{m.tab.unload();}self.dock();self.leaving.clear();for t in &mut self.tabs{t.unload();t.downloads=0;}
  self.notify("El motor web se cerró por un error. RIFT ha recargado la página.")},
  Minimize=>{ShowWindow(hwnd,SW_MINIMIZE);return true},
  Maximize=>{ShowWindow(hwnd,if IsZoomed(hwnd)==0{SW_MAXIMIZE}else{SW_RESTORE});return true},
@@ -1198,7 +1206,13 @@ impl App {
  Dock=>{let back=self.mini.is_some();self.dock();if back&&self.mini.is_none(){self.order_tabs();self.tune(&self.tabs[self.active],false);self.save();}focus=true},
  Ghost=>{if self.mini.is_none(){return true}if !mini::set_ghost(!mini::ghost(),self.alpha()){self.notify("Otra aplicación usa Ctrl + Alt + G. RIFT Ghost necesita ese atajo para poder desactivarse.")}self.layout();return true},
  Alpha(d)=>{let n=(self.alpha()as i32+d).clamp(20,100);if n as usize!=self.alpha(){self.config["alpha"]=json!(n);mini::opacity(n as usize)}return true},
- Download(id,start)=>{if let Some(t)=self.tabs.iter_mut().chain(self.mini.iter_mut().map(|m|&mut m.tab)).find(|t|t.id==id){t.downloads=if start{t.downloads+1}else{t.downloads.saturating_sub(1)}}
+ Watch=>{let(any,held)=down::watch();if !any{KillTimer(hwnd,78);}
+ for k in held{queue(Progress);if self.in_front()&&!self.gaming()&&IsIconic(hwnd)==0{queue(Held(k))}else{self.notify("Una descarga espera tu confirmación. Ábrela en Descargas.")}}
+ return true},
+ Held(k)=>{self.down_review(k);queue(Progress);return true},
+ Permit(p)=>{let text=lang::fill("{} quiere descargar varios archivos. ¿Permitirlo?",&[&p.site]);p.answer(ask::confirm(hwnd,&text,"Permitir"));return true},
+ Download(id,start)=>{if let Some(t)=self.tabs.iter_mut().chain(self.mini.iter_mut().map(|m|&mut m.tab)).chain(self.leaving.iter_mut()).find(|t|t.id==id){t.downloads=if start{t.downloads+1}else{t.downloads.saturating_sub(1)}}
+ self.leaving.retain(|t|t.downloads>0);if start{SetTimer(hwnd,78,500,None);}
  // Un enlace que solo descarga deja una pestaña sin página: se cierra al terminar.
  if !start{if let Some(n)=self.tabs.iter().position(|t|t.id==id&&t.downloads==0&&!t.fixed&&t.view.as_ref().and_then(|v|v.url().ok()).is_some_and(|u|u.is_empty()||u=="about:blank")){self.query.clear();queue(Close(n))}}return true},
  Hibernate=>{self.hibernate();},
@@ -1233,8 +1247,10 @@ impl App {
  }});
  return true},
  New=>{self.active=self.tabs.len();self.tabs.push(Tab::default());focus=true},
- Close(index)=>{let n=if index==usize::MAX{i}else{index};if n>=self.tabs.len()||self.tabs[n].fixed||(self.tabs[n].downloads>0&&!ask::confirm(hwnd,"Esta pestaña está descargando un archivo. Si la cierras, la descarga puede interrumpirse. ¿Cerrarla?","Cerrar pestaña")){return true}
- let back=if n==i{self.tabs[n].opener}else{0};let t=self.tabs.remove(n);if !t.private&&allowed(&t.url){self.closed.push((t.url,t.title));if self.closed.len()>25{self.closed.remove(0);}}if self.tabs.is_empty(){self.tabs.push(Tab::default())}
+ Close(index)=>{let n=if index==usize::MAX{i}else{index};if n>=self.tabs.len()||self.tabs[n].fixed{return true}
+ let back=if n==i{self.tabs[n].opener}else{0};let t=self.tabs.remove(n);if !t.private&&allowed(&t.url){self.closed.push((t.url.clone(),t.title.clone()));if self.closed.len()>25{self.closed.remove(0);}}if self.tabs.is_empty(){self.tabs.push(Tab::default())}
+ // Su descarga vive en la página: sin ella se quedaría a medias.
+ if t.downloads>0{if let Some(v)=&t.view{engine::retire(v);self.leaving.push(t);}}
  if n<i||self.active==self.tabs.len(){self.active-=1}if back!=0{if let Some(p)=self.tabs.iter().position(|t|t.id==back){self.active=p}}focus=true},
  Select(n)=>{self.active=target(n,i,self.tabs.len());focus=true},
  Search=>{SetFocus(self.search);return true}, Submit=>{let mut b=vec![0;GetWindowTextLengthW(self.search)as usize+1];let n=GetWindowTextW(self.search,b.as_mut_ptr(),b.len()as _);if n>0{queue(Go(String::from_utf16_lossy(&b[..n as usize])))}else{SetFocus(self.search);}return true}, Focus=>{SetFocus(self.edit);SendMessageW(self.edit,0xb1,0,-1);return true},
@@ -1476,6 +1492,7 @@ fn main() {
         };
         let mut app = App {
             args,
+            leaving: vec![],
             closed: vec![],
             ready: None,
             asked: None,

@@ -1319,7 +1319,7 @@ dependencies = [
 
 [[package]]
 name = "rift"
-version = "0.8.6"
+version = "0.8.7"
 dependencies = [
  "embed-resource",
  "raw-window-handle",

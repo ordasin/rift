@@ -4,10 +4,10 @@ use std::os::windows::fs::OpenOptionsExt;
 
 /// Una pestaña solo se descarga si no puede perder audio, una descarga o una protección manual.
 pub fn can_unload(t: &Tab) -> bool {
-    !t.protected && !t.audio && t.downloads == 0 && allowed(&t.url)
+    !t.private && !t.protected && !t.audio && t.downloads == 0 && allowed(&t.url)
 }
 fn pack<'a>(tabs: impl Iterator<Item = &'a Tab>) -> Vec<Value> {
-    tabs.filter(|t| allowed(&t.url))
+    tabs.filter(|t| !t.private && allowed(&t.url))
         .map(|t| json!({"url":t.url,"title":t.title,"protected":t.protected}))
         .collect()
 }
@@ -145,7 +145,7 @@ impl App {
         }
     }
     pub unsafe fn vault_store(&mut self) {
-        let stored = |t: &Tab| !t.protected && !t.fixed && t.downloads == 0 && allowed(&t.url);
+        let stored = |t: &Tab| !t.private && !t.protected && !t.fixed && t.downloads == 0 && allowed(&t.url);
         let list = pack(self.tabs.iter().filter(|t| stored(t)));
         if list.is_empty() {
             self.notify("No hay pestañas que guardar. Las protegidas y las que están descargando se quedan abiertas.");
@@ -227,13 +227,14 @@ impl App {
                 "Guardar las pestañas abiertas y cerrarlas".to_owned(),
                 VaultStore,
             ),
-            ("GRUPOS GUARDADOS".into(), NoneOp),
+            (tr("Grupos guardados").to_uppercase(), NoneOp),
         ];
         let groups = self.config["vault"].as_array().map_or(&[][..], |v| v);
         for (n, g) in groups.iter().enumerate() {
             items.push((
                 format!(
-                    "Abrir  ·  {}  ·  {} pestañas",
+                    "{}  ·  {}  ·  {}",
+                    tr("Abrir"),
                     g["name"].as_str().unwrap_or("Grupo"),
                     g["tabs"].as_array().map_or(0, Vec::len)
                 ),
@@ -245,7 +246,7 @@ impl App {
         }
         for (n, g) in groups.iter().enumerate() {
             items.push((
-                format!("Eliminar  ·  {}…", g["name"].as_str().unwrap_or("Grupo")),
+                format!("{}  ·  {}…", tr("Eliminar"), g["name"].as_str().unwrap_or("Grupo")),
                 VaultDrop(n),
             ));
         }
@@ -260,6 +261,8 @@ fn unloading_is_safe() {
     };
     assert!(can_unload(&tab()));
     assert!(!can_unload(&Tab { protected: true, ..tab() }));
+    assert!(!can_unload(&Tab { private: true, ..tab() }));
+    assert!(pack([Tab { private: true, ..tab() }].iter()).is_empty());
     assert!(!can_unload(&Tab { audio: true, ..tab() }));
     assert!(!can_unload(&Tab { downloads: 1, ..tab() }));
     assert!(!can_unload(&Tab::default()));

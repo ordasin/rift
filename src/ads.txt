@@ -1,0 +1,53 @@
+# Redes de anuncios, seguimiento y ventanas emergentes. Un dominio por línea; incluye sus subdominios.
+doubleclick.net googlesyndication.com googleadservices.com googletagservices.com adservice.google.com
+google-analytics.com 2mdn.net admob.com adsense.com
+adsystem.com amazon-adsystem.com assoc-amazon.com media-amazon-adsystem.com
+adnxs.com adnxs-simple.com adsrvr.org pubmatic.com rubiconproject.com openx.net openx.com
+criteo.com criteo.net taboola.com taboolasyndication.com outbrain.com outbrainimg.com
+moatads.com moatpixel.com adform.net adformdsp.net advertising.com smartadserver.com sascdn.com
+casalemedia.com indexww.com yieldmo.com media.net adroll.com teads.tv adzerk.net ad-delivery.net
+ads.yahoo.com ads.twitter.com ads-api.twitter.com analytics.twitter.com ads.linkedin.com
+ads.twitch.tv ads.reddit.com ads.youtube.com ads.pinterest.com ads.tiktok.com analytics.tiktok.com
+bat.bing.com ads.microsoft.com adsdk.microsoft.com
+quantserve.com quantcount.com scorecardresearch.com
+bidswitch.net bidr.io sharethrough.com triplelift.com 3lift.com sovrn.com lijit.com
+gumgum.com kargo.com conversantmedia.com dotomi.com contextweb.com districtm.io emxdgt.com
+rhythmone.com 1rx.io unrulymedia.com spotxchange.com spotx.tv springserve.com tremorhub.com
+freewheel.tv fwmrm.net stickyadstv.com smaato.net smaato.com inmobi.com applovin.com
+chartboost.com vungle.com unityads.unity3d.com supersonicads.com mopub.com
+adcolony.com tapjoy.com startappservice.com ironsrc.com
+onetag-sys.com id5-sync.com adhese.com adition.com adtelligent.com adkernel.com admanmedia.com
+admixer.net adman.gr adocean.pl adpushup.com adsafeprotected.com adsymptotic.com adtarget.com.tr
+adtech.de adtechus.com adtelligence.de advertserve.com aniview.com aniview.tv appnexus.com
+bluekai.com brealtime.com bttrack.com buysellads.com buysellads.net carbonads.com carbonads.net
+cpx.to creativecdn.com connatix.com demdex.net disqusads.com doubleverify.com ebz.io eyeota.net
+exelator.com everesttech.net flashtalking.com gemius.pl hs-banner.com imrworldwide.com
+improvedigital.com infolinks.com intellitxt.com intentiq.com ipredictive.com justpremium.com
+komoona.com krxd.net liadm.com ligatus.com loopme.me loopme.com mathtag.com mediavine.com
+mfadsrvr.com mgid.com mookie1.com nativo.com netmng.com ntv.io omnitagjs.com
+optimatic.com owneriq.net permutive.com plista.com postrelease.com
+primis.tech pubgalaxy.com pubmine.com pushnami.com rlcdn.com richaudience.com revcontent.com
+revjet.com rfihub.com rtbhouse.com rtbhouse.net seedtag.com semasio.net serving-sys.com
+servenobid.com simpli.fi sitescout.com skimresources.com smartclip.net smartyads.com
+snigelweb.com snigelweb.net sonobi.com stackadapt.com strossle.com synacor.com tapad.com
+teads.com themoneytizer.com tribalfusion.com tradedoubler.com truoptik.com turn.com
+undertone.com undertone-ads.com vidazoo.com viglink.com viralize.tv w55c.net
+weborama.fr weborama.com widespace.com xad.com yieldlab.net yieldlove.com yieldbot.com
+yieldoptimizer.com zedo.com zemanta.com zeotap.com zergnet.com ziffdavis-ads.com
+# Ventanas emergentes y avisos falsos
+popads.net popcash.net popunder.net popmyads.com poptm.com propellerads.com propellerclick.com
+propu.sh onclickads.net onclickalgo.com onclkds.com adsterra.com adsterratech.com
+highperformanceformat.com profitabledisplaynetwork.com effectivegatecpm.com
+hilltopads.net hilltopads.com clickadu.com clickaine.com adcash.com admaven.com ad-maven.com
+exoclick.com exosrv.com exdynsrv.com realsrv.com magsrv.com juicyads.com trafficjunky.net
+trafficfactory.biz trafficstars.com tsyndicate.com ero-advertising.com plugrush.com
+adxpansion.com revenuehits.com bidvertiser.com evadav.com richpush.co pushground.com
+galaksion.com mybid.io monetag.com a-ads.com coinzilla.com coinzillatag.com bitmedia.io
+cointraffic.io adshrink.it
+# Seguimiento
+hotjar.com hotjar.io mouseflow.com fullstory.com crazyegg.com luckyorange.com inspectlet.com
+clarity.ms chartbeat.com chartbeat.net parsely.com statcounter.com histats.com
+mc.yandex.ru an.yandex.ru top-fwz1.mail.ru counter.yadro.ru hit.gemius.pl
+mixpanel.com amplitude.com kissmetrics.com segment.io heapanalytics.com
+newrelic-insights.com omtrdc.net 2o7.net webtrends.com webtrendslive.com
+branch.io app-measurement.com adjust.com appsflyer.com kochava.com singular.net

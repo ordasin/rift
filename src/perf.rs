@@ -18,7 +18,37 @@ pub struct Meter {
 fn ticks(x: FILETIME) -> u64 {
     (x.dwHighDateTime as u64) << 32 | x.dwLowDateTime as u64
 }
+/// Dato de la barra: rótulo, valor, nivel de 0 a 1 y si es alto (1) o muy alto (2).
+pub type Gauge = (&'static str, String, f64, u8);
+/// La escala llega a 2 GB de memoria y a la mitad del procesador.
+fn gauges(bytes: usize, cpu: f64, pressure: bool) -> [Gauge; 2] {
+    let mb = bytes >> 20;
+    let level = |v: f64, high: f64, top: f64| u8::from(v >= high) + u8::from(v >= top);
+    let size = if mb < 1000 {
+        format!("{mb} MB")
+    } else {
+        format!("{:.1} GB", mb as f64 / 1024.)
+    };
+    // Con el equipo casi sin memoria, lo que ocupa RIFT importa antes.
+    let ram = level(mb as f64, 1000., 2000.).max(u8::from(pressure && mb >= 400));
+    [
+        ("RAM", size, (mb as f64 / 2048.).min(1.), ram),
+        ("CPU", format!("{cpu:.0} %"), (cpu / 50.).min(1.), level(cpu, 25., 50.)),
+    ]
+}
+#[test]
+fn gauge_levels() {
+    let g = gauges(144 << 20, 1.4, false);
+    assert_eq!((g[0].1.as_str(), g[0].3, g[1].1.as_str(), g[1].3), ("144 MB", 0, "1 %", 0));
+    let g = gauges(1536 << 20, 60., false);
+    assert_eq!((g[0].1.as_str(), g[0].3, g[1].3), ("1.5 GB", 1, 2));
+    assert_eq!(gauges(500 << 20, 0., true)[0].3, 1);
+}
 impl Meter {
+    pub fn gauges(&self) -> [Gauge; 2] {
+        let last = self.samples.last().map_or(0, |s| s.1);
+        gauges(last, self.cpu, self.pressure)
+    }
     pub unsafe fn sample(&mut self, extra: &[String]) {
         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if snap == INVALID_HANDLE_VALUE {

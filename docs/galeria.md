@@ -1,6 +1,14 @@
 # RIFT en imágenes
 
-[Volver al manual](../README.md) · [Descargar RIFT 0.6](https://github.com/ordasin/rift/releases/tag/v0.6.0) · [Registro de cambios](../CHANGELOG.md)
+[Volver al manual](../README.md) · [Descargar RIFT 0.7](https://github.com/ordasin/rift/releases/tag/v0.7.0) · [Registro de cambios](../CHANGELOG.md)
+
+## Novedades de la 0.7
+
+![Inicio de RIFT 0.7](inicio07.png)
+
+![Ajustes con la sección Navegador](ajustes07.png)
+
+![Sugerencias al escribir](sugerencias07.png)
 
 ## Novedades de la 0.6
 

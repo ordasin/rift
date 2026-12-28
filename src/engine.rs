@@ -2,58 +2,87 @@ use super::*;
 use webview2_com::{Microsoft::Web::WebView2::Win32::*, *};
 use windows::core::{w, Interface, PWSTR};
 use wry::WebViewExtWindows;
-const ADS: &[&str] = &[
-    "doubleclick.net",
-    "googlesyndication.com",
-    "googleadservices.com",
-    "adservice.google.com",
-    "adsystem.com",
-    "amazon-adsystem.com",
-    "adnxs.com",
-    "adsrvr.org",
-    "pubmatic.com",
-    "rubiconproject.com",
-    "openx.net",
-    "criteo.com",
-    "criteo.net",
-    "taboola.com",
-    "outbrain.com",
-    "moatads.com",
-    "adform.net",
-    "advertising.com",
-    "smartadserver.com",
-    "casalemedia.com",
-    "ads.yahoo.com",
-    "ads.twitter.com",
-    "ads.linkedin.com",
-    "ads.twitch.tv",
-    "securepubads.g.doubleclick.net",
-    "yieldmo.com",
-    "media.net",
-    "adroll.com",
-    "teads.tv",
-    "adzerk.net",
-    "ad-delivery.net",
-    "quantserve.com",
-    "scorecardresearch.com",
-    "ads-api.twitter.com",
-    "ads.reddit.com",
-    "ads.youtube.com",
-];
-fn blocked(url: &str) -> bool {
-    Url::parse(url)
-        .ok()
-        .and_then(|u| u.host_str().map(|s| s.trim_end_matches('.').to_owned()))
-        .is_some_and(|host| {
-            ADS.iter()
-                .any(|d| host == *d || host.strip_suffix(d).is_some_and(|p| p.ends_with('.')))
-        })
-}
 #[derive(Default)]
 pub struct Filter {
+    pub list: std::cell::OnceCell<std::collections::HashSet<String>>,
     pub test_url: std::cell::RefCell<Option<String>>,
     pub on: Cell<bool>,
     pub count: Cell<usize>,
+}
+impl Filter {
+    pub fn blocked(&self, url: &str) -> bool {
+        self.on.get() && self.list.get().is_some_and(|l| block::matches(l, url))
+    }
+}
+/// Orden propia de RIFT dentro del menú de una página. Las de Edge son positivas.
+pub const TRANSLATE: i32 = -7;
+#[derive(Default)]
+pub struct Entry {
+    pub label: String,
+    pub key: String,
+    pub on: bool,
+    pub checked: bool,
+    pub line: bool,
+    pub command: i32,
+    pub children: Vec<Entry>,
+}
+pub struct PageMenu {
+    pub items: Vec<Entry>,
+    pub tab: usize,
+    args: ICoreWebView2ContextMenuRequestedEventArgs,
+    wait: ICoreWebView2Deferral,
+}
+impl PageMenu {
+    pub unsafe fn choose(&self, command: i32) {
+        let _ = self.args.SetSelectedCommandId(command);
+    }
+}
+impl Drop for PageMenu {
+    /// La página espera hasta aquí, también si el menú se cierra sin elegir nada.
+    fn drop(&mut self) {
+        unsafe {
+            let _ = self.wait.Complete();
+        }
+    }
+}
+unsafe fn read_menu(
+    list: &ICoreWebView2ContextMenuItemCollection,
+) -> windows::core::Result<Vec<Entry>> {
+    let mut count = 0;
+    list.Count(&mut count)?;
+    let mut all = vec![];
+    for n in 0..count {
+        let item = list.GetValueAtIndex(n)?;
+        let mut kind = COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND;
+        item.Kind(&mut kind)?;
+        if kind == COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR {
+            all.push(Entry { line: true, ..Default::default() });
+            continue;
+        }
+        let (mut label, mut key) = (PWSTR::null(), PWSTR::null());
+        item.Label(&mut label)?;
+        item.ShortcutKeyDescription(&mut key)?;
+        let (mut on, mut checked) = (windows::core::BOOL(0), windows::core::BOOL(0));
+        item.IsEnabled(&mut on)?;
+        item.IsChecked(&mut checked)?;
+        let mut command = 0;
+        item.CommandId(&mut command)?;
+        let sub = kind == COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SUBMENU;
+        all.push(Entry {
+            // «&» marca la letra de acceso; «&&» es un signo de verdad.
+            label: take_pwstr(label)
+                .replace("&&", "\u{1}")
+                .replace('&', "")
+                .replace('\u{1}', "&"),
+            key: take_pwstr(key),
+            on: on.as_bool(),
+            checked: checked.as_bool(),
+            command,
+            children: if sub { read_menu(&item.Children()?)? } else { vec![] },
+            ..Default::default()
+        });
+    }
+    Ok(all)
 }
 pub unsafe fn attach(v: &WebView, id: usize, filter: Rc<Filter>) -> windows::core::Result<()> {
     let web = v.webview();
@@ -113,33 +142,72 @@ pub unsafe fn attach(v: &WebView, id: usize, filter: Rc<Filter>) -> windows::cor
             &mut token,
         );
     }
-    // Una pestaña con descargas en curso no se puede hibernar.
     if let Ok(w4) = web.cast::<ICoreWebView2_4>() {
-        let _ = w4.add_DownloadStarting(
+        w4.add_DownloadStarting(
             &DownloadStartingEventHandler::create(Box::new(move |_, args| {
-                if let Some(a) = args {
-                    let active = Cell::new(true);
-                    let mut t = 0;
-                    a.DownloadOperation()?.add_StateChanged(
-                        &StateChangedEventHandler::create(Box::new(move |op, _| {
-                            if let Some(op) = op {
-                                let mut state = COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS;
-                                op.State(&mut state)?;
-                                let running = state == COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS;
-                                if active.replace(running) != running {
-                                    queue(Download(id, running));
-                                }
-                            }
-                            Ok(())
-                        })),
-                        &mut t,
-                    )?;
-                    queue(Download(id, true));
+                args.map_or(Ok(()), |a| down::begin(id, &a))
+            })),
+            &mut token,
+        )?;
+    }
+    // Botón derecho sobre la página: las mismas opciones, dibujadas por RIFT.
+    if let Ok(w11) = web.cast::<ICoreWebView2_11>() {
+        w11.add_ContextMenuRequested(
+            &ContextMenuRequestedEventHandler::create(Box::new(move |sender, args| {
+                let (Some(page), Some(a)) = (sender, args) else {
+                    return Ok(());
+                };
+                // La ventana flotante conserva el menú de Edge.
+                if mini::holds(id) {
+                    return Ok(());
                 }
+                let mut items = read_menu(&a.MenuItems()?)?;
+                let mut uri = PWSTR::null();
+                page.Source(&mut uri)?;
+                if translated(&take_pwstr(uri)).is_some() {
+                    let line = Entry { line: true, ..Default::default() };
+                    let label = tr("Traducir esta página (Google)");
+                    let on = true;
+                    items.insert(0, line);
+                    items.insert(0, Entry { label, on, command: TRANSLATE, ..Default::default() });
+                }
+                a.SetHandled(true)?;
+                let wait = a.GetDeferral()?;
+                queue(WebMenu(Rc::new(PageMenu { items, tab: id, args: a, wait })));
                 Ok(())
             })),
             &mut token,
-        );
+        )?;
+    }
+    // Enlaces a otra ventana: pestaña nueva. Sin un clic del usuario o hacia anuncios, nada.
+    let rules = filter.clone();
+    web.add_NewWindowRequested(
+        &NewWindowRequestedEventHandler::create(Box::new(move |sender, args| {
+            let Some(a) = args else {
+                return Ok(());
+            };
+            a.SetHandled(true)?;
+            let mut uri = PWSTR::null();
+            a.Uri(&mut uri)?;
+            let uri = take_pwstr(uri);
+            let mut asked = windows::core::BOOL(0);
+            a.IsUserInitiated(&mut asked)?;
+            if rules.blocked(&uri) || rules.on.get() && !asked.as_bool() {
+                rules.count.set(rules.count.get() + 1);
+            } else if allowed(&uri) {
+                queue(Link(id, uri));
+            } else if uri.starts_with("blob:") && asked.as_bool() {
+                // Solo existe dentro de la página que lo creó.
+                if let Some(page) = sender {
+                    page.Navigate(&windows::core::HSTRING::from(uri))?;
+                }
+            }
+            Ok(())
+        })),
+        &mut token,
+    )?;
+    if filter.on.get() {
+        web.AddScriptToExecuteOnDocumentCreated(&windows::core::HSTRING::from(block::TIDY), None)?;
     }
     web.add_ContainsFullScreenElementChanged(
         &ContainsFullScreenElementChangedEventHandler::create(Box::new(move |source, _| {
@@ -175,8 +243,8 @@ pub unsafe fn attach(v: &WebView, id: usize, filter: Rc<Filter>) -> windows::cor
         })),
         &mut token,
     )?;
-    for d in ADS {
-        let rule = windows::core::HSTRING::from(format!("*{d}*"));
+    for d in filter.list.get().into_iter().flatten() {
+        let rule = windows::core::HSTRING::from(format!("*{d}/*"));
         web.AddWebResourceRequestedFilter(&rule, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?;
     }
     if let Some(test) = filter.test_url.borrow().as_ref() {
@@ -192,7 +260,7 @@ pub unsafe fn attach(v: &WebView, id: usize, filter: Rc<Filter>) -> windows::cor
                     let mut uri = PWSTR::null();
                     a.Request()?.Uri(&mut uri)?;
                     let uri = take_pwstr(uri);
-                    if blocked(&uri) || filter.test_url.borrow().as_ref() == Some(&uri) {
+                    if filter.blocked(&uri) || filter.test_url.borrow().as_ref() == Some(&uri) {
                         let response = env.CreateWebResourceResponse(
                             None,
                             403,
@@ -244,18 +312,6 @@ pub unsafe fn resume(v: &WebView) {
     if let Ok(web) = v.webview().cast::<ICoreWebView2_3>() {
         let _ = web.Resume();
     }
-}
-pub unsafe fn downloads(v: &WebView) -> bool {
-    v.webview()
-        .cast::<ICoreWebView2_9>()
-        .and_then(|w| w.OpenDefaultDownloadDialog())
-        .is_ok()
-}
-#[test]
-fn domains() {
-    assert!(blocked("https://a.doubleclick.net/ad"));
-    assert!(!blocked("https://notdoubleclick.net/"));
-    assert!(!blocked("https://example.org/doubleclick.net"))
 }
 pub unsafe fn directions(v: &WebView) -> (bool, bool) {
     let web = v.webview();

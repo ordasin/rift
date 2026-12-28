@@ -33,6 +33,16 @@ impl Picture {
         }
         Some(Rc::new(Self(pic, Some(data), dark(pic))))
     }
+    /// Copia en memoria: GDI+ dejaría bloqueado el archivo mientras lo usa.
+    pub unsafe fn file(path: &std::path::Path) -> Option<Rc<Self>> {
+        let bytes = fs::read(path).ok()?;
+        Self::stream(windows::Win32::UI::Shell::SHCreateMemStream(Some(&bytes))?)
+    }
+    pub unsafe fn save(&self, path: &std::path::Path) {
+        // Codificador PNG de GDI+.
+        let png = windows_sys::core::GUID::from_u128(0x557cf406_1a04_11d3_9a73_0000f81ef32e);
+        GdipSaveImageToFile(self.0, wide(&path.to_string_lossy()).as_ptr(), &png, null_mut());
+    }
     pub unsafe fn draw(&self, dc: HDC, x: i32, y: i32, size: i32) {
         let mut g = null_mut();
         if self.2 {
@@ -88,6 +98,17 @@ pub unsafe fn corners(hwnd: HWND) {
 }
 /// Rectángulo redondeado con bordes suavizados.
 pub unsafe fn round(dc: HDC, r: RECT, radius: f32, color: u32, edge: Option<u32>) {
+    shape(dc, r, radius, 0xff000000 | color, None, edge)
+}
+/// Como `round`, con transparencia (ARGB) y un segundo color opcional para un degradado vertical.
+pub unsafe fn shape(
+    dc: HDC,
+    r: RECT,
+    radius: f32,
+    top: u32,
+    bottom: Option<u32>,
+    edge: Option<u32>,
+) {
     let mut g = null_mut();
     if GdipCreateFromHDC(dc, &mut g) != 0 {
         return;
@@ -112,7 +133,11 @@ pub unsafe fn round(dc: HDC, r: RECT, radius: f32, color: u32, edge: Option<u32>
         GdipAddPathArc(path, x, y + h - d, d, d, 90., 90.);
         GdipClosePathFigure(path);
         let mut brush = null_mut();
-        if GdipCreateSolidFill(0xff000000 | color, &mut brush) == 0 {
+        if let Some(end) = bottom {
+            let b = gradient(r, top, end);
+            GdipFillPath(g, b.cast(), path);
+            GdipDeleteBrush(b.cast());
+        } else if GdipCreateSolidFill(top, &mut brush) == 0 {
             GdipFillPath(g, brush.cast(), path);
             GdipDeleteBrush(brush.cast());
         }
@@ -126,6 +151,48 @@ pub unsafe fn round(dc: HDC, r: RECT, radius: f32, color: u32, edge: Option<u32>
         GdipDeletePath(path);
     }
     GdipDeleteGraphics(g);
+}
+unsafe fn gradient(r: RECT, top: u32, bottom: u32) -> *mut GpLineGradient {
+    let area = RectF {
+        X: r.left as f32,
+        // Un píxel de margen evita la línea que GDI+ repite en el borde.
+        Y: r.top as f32 - 1.,
+        Width: (r.right - r.left).max(1) as f32,
+        Height: (r.bottom - r.top).max(1) as f32 + 2.,
+    };
+    let mut b = null_mut();
+    GdipCreateLineBrushFromRect(
+        &area,
+        top,
+        bottom,
+        LinearGradientModeVertical,
+        WrapModeTileFlipXY,
+        &mut b,
+    );
+    b
+}
+/// Oscurece los bordes superior e inferior del fondo para que la hora y los botones se lean.
+pub unsafe fn shade(g: *mut GpGraphics, w: i32, h: i32) {
+    let deep = (h / 4).min(180);
+    for (r, a, b) in [
+        (rect(0, 0, w, deep), 0x66000000, 0),
+        (rect(0, h - deep, w, deep), 0, 0x77000000),
+    ] {
+        let brush = gradient(r, a, b);
+        GdipFillRectangleI(g, brush.cast(), r.left, r.top, w, deep);
+        GdipDeleteBrush(brush.cast());
+    }
+}
+/// Mezcla dos colores. `n` va de 0 (solo `a`) a 100 (solo `b`).
+pub fn mix(a: u32, b: u32, n: u32) -> u32 {
+    let c = |s: u32| ((a >> s & 255) * (100 - n) + (b >> s & 255) * n) / 100;
+    c(16) << 16 | c(8) << 8 | c(0)
+}
+#[test]
+fn mixes_colors() {
+    assert_eq!(mix(0x102030, 0xffffff, 0), 0x102030);
+    assert_eq!(mix(0x102030, 0xffffff, 100), 0xffffff);
+    assert_eq!(mix(0, 0x640064, 50), 0x320032);
 }
 pub unsafe fn switch(dc: HDC, x: i32, y: i32, on: bool, color: u32) {
     round(dc, rect(x, y, 36, 19), 9.5, if on { color } else { 0x53535a }, None);
@@ -151,7 +218,7 @@ pub unsafe fn assets(root: &std::path::Path) {
         if i < 4 {
             let mut p = null_mut();
             GdipLoadImageFromFile(wide(&path.to_string_lossy()).as_ptr(), &mut p);
-            SCENE.with_borrow_mut(|s| s.icons.push(Picture(p, None, false)));
+            SCENE.with_borrow_mut(|s| s.icons.push(Rc::new(Picture(p, None, false))));
         }
     }
 }
@@ -256,84 +323,177 @@ pub unsafe fn graph(dc: HDC, r: RECT, values: &[(f64, usize)], ram: bool, color:
         .iter()
         .copied()
         .fold(if ram { 64. } else { 1. }, f64::max);
-    let pen = CreatePen(PS_SOLID, 2, rgb(color));
-    let old = SelectObject(dc, pen);
-    let coords: Vec<POINT> = points
-        .iter()
-        .enumerate()
-        .map(|(i, v)| POINT {
-            x: r.left + 12 + (r.right - r.left - 24) * i as i32 / (points.len() as i32 - 1).max(1),
-            y: r.bottom - 9 - ((r.bottom - r.top - 19) as f64 * v / peak) as i32,
-        })
-        .collect();
-    if coords.len() > 1 {
-        Polyline(dc, coords.as_ptr(), coords.len() as _);
-    } else if let Some(p) = coords.first() {
-        MoveToEx(dc, p.x, p.y, null_mut());
-        LineTo(dc, r.right - 12, p.y);
+    let (x, w) = (r.left as f32 + 12., (r.right - r.left - 24) as f32);
+    let (floor, tall) = (r.bottom as f32 - 9., (r.bottom - r.top - 14) as f32);
+    let spot = |i: usize, v: f64| PointF {
+        X: x + w * i as f32 / (points.len().max(2) - 1) as f32,
+        Y: floor - tall * (v / peak) as f32,
+    };
+    let mut line: Vec<PointF> = points.iter().enumerate().map(|(i, v)| spot(i, *v)).collect();
+    let Some(last) = points.last() else {
+        return;
+    };
+    if line.len() == 1 {
+        line.push(spot(1, *last));
     }
-    SelectObject(dc, old);
-    DeleteObject(pen);
+    let mut g = null_mut();
+    if GdipCreateFromHDC(dc, &mut g) != 0 {
+        return;
+    }
+    GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+    let mut path = null_mut();
+    if GdipCreatePath(FillModeWinding, &mut path) == 0 {
+        GdipAddPathLine2(path, line.as_ptr(), line.len() as i32);
+        GdipAddPathLine(path, x + w, floor, x, floor);
+        GdipClosePathFigure(path);
+        let b = gradient(r, 0x70000000 | color, color & 0xffffff);
+        GdipFillPath(g, b.cast(), path);
+        GdipDeleteBrush(b.cast());
+        GdipDeletePath(path);
+    }
+    let mut pen = null_mut();
+    if GdipCreatePen1(0xff000000 | color, 2., UnitPixel, &mut pen) == 0 {
+        GdipSetPenLineJoin(pen, LineJoinRound);
+        GdipDrawLines(g, pen, line.as_ptr(), line.len() as i32);
+        GdipDeletePen(pen);
+    }
+    GdipDeleteGraphics(g);
 }
-pub fn suggestions(input: &str, config: &Value) -> Vec<String> {
-    let term = input.trim().to_lowercase();
+/// Dirección sin adornos, para leer y comparar.
+pub fn plain(url: &str) -> String {
+    let s = url.split_once("://").map_or(url, |p| p.1);
+    let s = s.strip_prefix("www.").unwrap_or(s).trim_end_matches('/');
+    // `form_urlencoded` descifra los %C3%B3. El signo + de una ruta debe seguir igual.
+    let safe = s.replace('+', "%2B").replace('&', "%26");
+    let text = url::form_urlencoded::parse(safe.as_bytes())
+        .next()
+        .map_or(String::new(), |(k, v)| {
+            if v.is_empty() { k.into_owned() } else { format!("{k}={v}") }
+        });
+    if text.is_empty() { s.into() } else { text }
+}
+/// Icono incluido en RIFT para las webs de los accesos, sin tener que cargar la página.
+pub fn known(s: &Scene, url: &str) -> Option<Rc<Picture>> {
+    let host = sites::host(url);
+    let n = SITES
+        .iter()
+        .position(|(_, u)| u.split('/').next() == Some(&host[..]));
+    n.and_then(|n| s.icons.get(n))
+        .or_else(|| s.extra.get(&host))
+        .cloned()
+}
+/// La primera fila es siempre lo escrito. Después, pestañas abiertas, favoritos, historial y accesos.
+pub fn suggestions(
+    input: &str,
+    config: &Value,
+    tabs: &[Tab],
+    active: usize,
+    max: usize,
+) -> Vec<pop::Hit> {
+    use pop::{Hit, Kind};
+    let typed = input.trim();
+    let term = typed.to_lowercase();
     if term.is_empty() {
         return vec![];
     }
-    let mut found = Vec::new();
-    for s in entries(config, "favorites")
-        .into_iter()
-        .chain(entries(config, "history"))
-        .chain(SITES.iter().map(|(_, url)| format!("https://{url}")))
-    {
-        if s.to_lowercase().contains(&term) && !found.contains(&s) {
-            found.push(s);
-            if found.len() == 4 {
-                break;
-            }
+    let direct = seek::text(&address(typed)).is_none();
+    let mut hits = vec![Hit {
+        kind: if direct { Kind::Web } else { Kind::Search },
+        text: typed.into(),
+        note: if direct { "Abrir la dirección".into() } else { lang::fill("Buscar en {}", &[seek::name()]) },
+        pic: None,
+        action: Go(typed.into()),
+    }];
+    let title = |u: &str| config["titles"][u].as_str().unwrap_or("").to_owned();
+    let words: Vec<&str> = term.split_whitespace().collect();
+    let mut found: Vec<(u8, Hit)> = vec![];
+    let mut seen = std::collections::HashSet::new();
+    let sources = tabs
+        .iter()
+        .enumerate()
+        .filter(|(n, t)| *n != active && !t.private && allowed(&t.url))
+        .map(|(n, t)| (Kind::Tab, t.url.clone(), t.title.clone(), Some((n, t.icon.clone()))))
+        .chain(entries(config, "favorites").into_iter().map(|u| {
+            let t = title(&u);
+            (Kind::Star, u, t, None)
+        }))
+        .chain(entries(config, "history").into_iter().map(|u| {
+            let t = title(&u);
+            (Kind::Clock, u, t, None)
+        }))
+        .chain(
+            sites::list(config)
+                .into_iter()
+                .map(|(n, u)| (Kind::Web, u, n, None)),
+        );
+    for (kind, url, title, tab) in sources {
+        let old = seek::text(&url).filter(|_| kind != Kind::Tab);
+        let address = plain(&url);
+        let (text, note) = match (&old, title.is_empty()) {
+            (Some(q), _) => (q.clone(), "Búsqueda anterior".to_owned()),
+            (_, false) => (title, address.clone()),
+            _ => (address.clone(), String::new()),
+        };
+        let name = text.to_lowercase();
+        let place = if old.is_some() { String::new() } else { address.to_lowercase() };
+        if !words.iter().all(|w| name.contains(w) || place.contains(w))
+            || (old.is_some() && name == term)
+            || !seen.insert(if old.is_some() { format!("?{name}") } else { place.clone() })
+        {
+            continue;
         }
+        let rank = if place.starts_with(&term) || name.starts_with(&term) {
+            0
+        } else if name.split_whitespace().any(|w| w.starts_with(words[0])) {
+            1
+        } else {
+            2
+        };
+        let (action, icon) = match tab {
+            Some((n, icon)) => (Select(n), icon),
+            None => (Go(url), None),
+        };
+        let pic = icon.or_else(|| SCENE.with_borrow(|s| known(s, &place)));
+        found.push((
+            rank,
+            Hit { kind: if old.is_some() { Kind::Search } else { kind }, text, note, pic, action },
+        ));
     }
-    found
+    found.sort_by_key(|f| f.0);
+    hits.extend(found.into_iter().map(|f| f.1).take(max.saturating_sub(1)));
+    hits
 }
 #[test]
 fn local_search() {
-    let c = json!({"favorites":["https://twitch.tv"],"history":["https://twitch.tv"]});
-    assert_eq!(suggestions("Twi", &c), ["https://twitch.tv"]);
-    assert!(suggestions(" ", &c).is_empty());
+    let c = json!({
+        "favorites":["https://twitch.tv"],
+        "history":["https://twitch.tv/","https://duckduckgo.com/?q=twitter+rust","https://es.wikipedia.org/wiki/Programaci%C3%B3n"],
+        "titles":{"https://es.wikipedia.org/wiki/Programaci%C3%B3n":"Programación - Wikipedia"}
+    });
+    let ask = |s: &str| suggestions(s, &c, &[], 0, 6);
+    let hits = ask("Twi");
+    assert_eq!(hits.len(), 3);
+    assert!(hits[0].kind == pop::Kind::Search && hits[1].kind == pop::Kind::Star);
+    assert_eq!(hits[2].text, "twitter rust");
+    assert_eq!(ask("wiki programación")[1].text, "Programación - Wikipedia");
+    assert_eq!(ask("ejemplo.org")[0].kind, pop::Kind::Web);
+    assert!(ask(" ").is_empty());
+    let tabs = [Tab { url: "https://twitch.tv/".into(), ..Default::default() }, Tab::default()];
+    let hits = suggestions("twitch", &c, &tabs, 1, 6);
+    assert!(matches!(hits[1].action, Select(0)));
+    assert_eq!(hits.len(), 2);
+}
+#[test]
+fn readable_addresses() {
+    assert_eq!(plain("https://www.a.org/b%C3%B3/"), "a.org/bó");
+    assert_eq!(plain("https://a.org/?v=1&t=2+3"), "a.org/?v=1&t=2+3");
 }
 pub fn now() -> (String, String) {
     let mut t = SYSTEMTIME::default();
     unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t) };
     (
         format!("{:02}:{:02}", t.wHour, t.wMinute),
-        format!(
-            "{}, {} de {}",
-            [
-                "Domingo",
-                "Lunes",
-                "Martes",
-                "Miércoles",
-                "Jueves",
-                "Viernes",
-                "Sábado"
-            ][t.wDayOfWeek as usize],
-            t.wDay,
-            [
-                "",
-                "enero",
-                "febrero",
-                "marzo",
-                "abril",
-                "mayo",
-                "junio",
-                "julio",
-                "agosto",
-                "septiembre",
-                "octubre",
-                "noviembre",
-                "diciembre"
-            ][t.wMonth as usize]
-        ),
+        lang::date(&t),
     )
 }
 pub unsafe fn edge(hwnd: HWND, lp: isize, margin: i32) -> Option<isize> {
@@ -404,9 +564,11 @@ impl App {
         let custom = self.panel == 2;
         let settings = self.panel == 3;
         s.add(
-            rect(x, BAR + 10, width - 40, 36),
+            rect(x - 8, BAR + 12, width - 40, 36),
             if settings {
                 "Ajustes"
+            } else if self.panel == 4 {
+                "Descargas"
             } else if custom {
                 "Personalizar"
             } else {
@@ -417,171 +579,169 @@ impl App {
             0,
             NoneOp,
         );
-        s.add(
-            rect(w + width - 18, BAR + 10, 34, 32),
-            "×",
-            20,
-            soft,
-            0,
-            Panel(0),
-        );
+        s.look(|l| l.left = true);
+        s.add(rect(w + width - 18, BAR + 12, 34, 34), "\u{e711}", 20, soft, 0, Panel(0));
         if settings {
             self.settings_rows(s, x, width, h, accent, tile);
         } else if custom {
-            let y = BAR + 56;
-            for (i, name) in THEMES.iter().enumerate() {
-                let active = i == s.theme;
-                s.add(
-                    rect(
-                        x + (i as i32 % 2) * (width / 2 + 3),
-                        y + 46 * (i as i32 / 2),
-                        width / 2 - 4,
-                        38,
-                    ),
-                    format!("{}  {name}", if active { "●" } else { "○" }),
-                    -15,
-                    if active { 0x101010 } else { ACCENTS[i] },
-                    if active { accent } else { tile },
-                    Set("theme", i),
-                );
-            }
-            for (n, (label, action)) in [
-                ("Elegir imagen…", Choose),
-                ("Color del tema…", Accent),
-                ("Fondo del tema", Set("wall", 0)),
-                ("Reloj y fecha", Toggle("no_clock")),
-                ("Sugerencias locales", Toggle("no_suggest")),
-                ("Mostrar consumo", Toggle("meter")),
-                ("Más ajustes", Settings),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let mark = match action {
-                    Toggle(k) => {
-                        if self.on(k) == (k == "meter") {
-                            "✓  "
-                        } else {
-                            "○  "
-                        }
-                    }
-                    _ => "",
-                };
-                s.add(
-                    rect(x, y + 100 + n as i32 * 38, width, 33),
-                    format!("{mark}{label}"),
-                    14,
-                    white,
-                    tile,
-                    action,
-                );
-            }
+            self.custom_rows(s, x, width, h, tile);
+        } else if self.panel == 4 {
+            self.down_rows(s, x, width, h, accent, tile);
         } else {
-            let mut y = BAR + 55;
-            s.add(
-                rect(x, y, width, 34),
-                if self.gaming() {
-                    "●   Gaming activo"
-                } else {
-                    "○   Activar Gaming"
-                },
-                -14,
-                if self.gaming() { accent } else { white },
-                tile,
-                Game,
-            );
-            y += 43;
-            let gh = if h < 620 { 34 } else { 56 };
-            for ram in [false, true] {
-                let label = if ram {
-                    format!("RAM     {} MiB", self.meter.private >> 20)
-                } else {
-                    format!("CPU     {:.1} %", self.meter.cpu)
-                };
-                s.add(rect(x, y, width, 24), label, -14, white, 0, NoneOp);
-                s.add(rect(x, y + 26, width, gh), "", 14, accent, tile, Chart(ram));
-                y += gh + 32;
-            }
-            s.add(
-                rect(x, y, width, 28),
-                format!(
-                    "{} en reposo   ·   {} hibernadas",
-                    self.tabs.iter().filter(|t| t.sleep == 2).count(),
-                    self.tabs.iter().filter(|t| t.unloaded()).count()
-                ),
-                14,
-                soft,
-                0,
-                AllTabs,
-            );
-            y += 32;
-            let count = ((h - y - 104) / 37).max(0) as usize;
-            for (n, t) in self
-                .tabs
-                .iter()
-                .enumerate()
-                .skip((self.active + 1).saturating_sub(count))
-                .take(count)
-            {
-                let title = if !t.title.is_empty() {
-                    &t.title
-                } else if t.url.is_empty() {
-                    "Nueva pestaña"
-                } else {
-                    &t.url
-                };
-                let status = if t.protected {
-                    "◆"
-                } else if t.sleep == 2 {
-                    "Zz"
-                } else if t.unloaded() {
-                    "☾"
-                } else if t.audio {
-                    "♫"
-                } else if n == self.active {
-                    "●"
-                } else {
-                    "·"
-                };
-                s.add(
-                    rect(x, y, width, 32),
-                    format!("{status}   {title}"),
-                    14,
-                    if n == self.active { accent } else { white },
-                    tile,
-                    Select(n),
-                );
-                y += 37;
-            }
-            let third = (width - 12) / 3;
-            for (n, (label, action)) in [
-                ("Suspender", Suspend),
-                ("Hibernar", Hibernate),
-                ("Vault", Vault),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                s.add(
-                    rect(x + n as i32 * (third + 6), h - 92, third, 34),
-                    label,
-                    14,
-                    white,
-                    tile,
-                    action,
-                );
-            }
-            s.add(
-                rect(x, h - 50, width, 36),
-                "RIFT Boost",
-                -15,
-                0x101010,
-                accent,
-                Boost,
-            );
+            self.performance_rows(s, x, width, h, accent, tile);
         }
     }
+    fn custom_rows(&self, s: &mut Scene, x: i32, width: i32, h: i32, tile: u32) {
+        let white = 0xf5f5fa;
+        let tall = if h < 660 { 46 } else { 68 };
+        let mut y = BAR + 58;
+        for (i, name) in THEMES.iter().enumerate() {
+            s.add(
+                rect(
+                    x + (i as i32 % 2) * (width / 2 + 4),
+                    y + (tall + 8) * (i as i32 / 2),
+                    width / 2 - 4,
+                    tall,
+                ),
+                *name,
+                -15,
+                white,
+                BARS[i].max(1),
+                Set("theme", i),
+            );
+            s.look(|l| l.theme = Some((i, i == s_theme(self))));
+        }
+        y += 2 * (tall + 8) + 4;
+        // Color de acento: siete tonos y un selector libre.
+        let step = width / 8;
+        let now = s.color;
+        for (n, c) in PALETTE.iter().enumerate() {
+            s.add(rect(x + n as i32 * step, y, step, 32), "", 14, *c, 0, Set("accent", *c as usize));
+            s.look(|l| l.dot = Some((*c, *c == now)));
+        }
+        s.add(rect(x + 7 * step, y, step, 32), "\u{e710}", 14, white, 0, Accent);
+        y += 40;
+        let flip = |k: &'static str| Some(settings::Side::Switch(self.on(k) == (k == "meter")));
+        let open = || Some(settings::Side::Value("\u{203a}".into()));
+        let rows = vec![
+            ("Elegir imagen…", "\u{eb9f}", open(), Choose),
+            ("Usar fondo del tema", "\u{e790}", open(), Set("wall", 0)),
+            ("Reloj y fecha", "\u{e823}", flip("no_clock"), Toggle("no_clock")),
+            ("Sugerencias locales", "\u{e721}", flip("no_suggest"), Toggle("no_suggest")),
+            ("Mostrar consumo", "\u{e9d9}", flip("meter"), Toggle("meter")),
+            ("Más ajustes", "\u{e713}", open(), Settings),
+        ];
+        let count = rows.len();
+        for (n, (name, icon, side, action)) in rows.into_iter().enumerate() {
+            s.rows.insert(s.labels.len(), side);
+            s.add(rect(x, y + n as i32 * 37, width, 37), name, 14, white, tile, action);
+            s.look(|l| {
+                l.icon = icon;
+                l.joined = Some((n == 0, n + 1 == count));
+            });
+        }
+    }
+    fn performance_rows(&self, s: &mut Scene, x: i32, width: i32, h: i32, accent: u32, tile: u32) {
+        let white = 0xf5f5fa;
+        let mut y = BAR + 58;
+        s.rows
+            .insert(s.labels.len(), Some(settings::Side::Switch(self.gaming())));
+        s.add(rect(x, y, width, 40), "Modo Gaming", 14, white, tile, Game);
+        s.look(|l| {
+            l.icon = "\u{e7fc}";
+            l.joined = Some((true, true));
+        });
+        y += 48;
+        let gh = if h < 620 { 34 } else { 58 };
+        for ram in [false, true] {
+            s.add(rect(x, y, width, gh + 32), "", 14, accent, tile, Chart(ram));
+            s.rows.insert(
+                s.labels.len(),
+                Some(settings::Side::Value(if ram {
+                    format!("{} MiB", self.meter.private >> 20)
+                } else {
+                    format!("{:.1} %", self.meter.cpu)
+                })),
+            );
+            let name = if ram { "Memoria" } else { "Procesador" };
+            s.add(rect(x, y + 2, width, 30), name, -14, white, 0, NoneOp);
+            y += gh + 40;
+        }
+        let sleeping = self.tabs.iter().filter(|t| t.sleep == 2).count();
+        let stored = self.tabs.iter().filter(|t| t.unloaded()).count();
+        s.rows.insert(
+            s.labels.len(),
+            Some(settings::Side::Value(lang::fill("{} en reposo · {} hib.", &[&sleeping.to_string(), &stored.to_string()]))),
+        );
+        s.add(rect(x, y, width, 30), "Pestañas", -14, white, 0, AllTabs);
+        y += 34;
+        let count = (((h - y - 104) / 37).max(0) as usize).min(self.tabs.len());
+        let skip = (self.active + 1).saturating_sub(count);
+        for (k, (n, t)) in self.tabs.iter().enumerate().skip(skip).take(count).enumerate() {
+            let title = if !t.title.is_empty() {
+                t.title.clone()
+            } else if t.url.is_empty() {
+                "Nueva pestaña".into()
+            } else {
+                plain(&t.url)
+            };
+            let status = if t.protected {
+                "Protegida"
+            } else if t.sleep == 2 {
+                "Reposo"
+            } else if t.unloaded() {
+                "Hibernada"
+            } else if t.audio {
+                "Sonando"
+            } else {
+                ""
+            };
+            s.rows
+                .insert(s.labels.len(), Some(settings::Side::Value(status.into())));
+            s.add(
+                rect(x, y, width, 37),
+                title,
+                14,
+                if n == self.active { accent } else { white },
+                tile,
+                Select(n),
+            );
+            let pic = t.icon.clone().or_else(|| known(s, &t.url));
+            s.look(|l| {
+                l.icon = "\u{e774}";
+                l.pic = pic;
+                l.joined = Some((k == 0, k + 1 == count));
+            });
+            y += 37;
+        }
+        let third = (width - 12) / 3;
+        for (n, (label, action)) in [
+            ("Suspender", Suspend),
+            ("Hibernar", Hibernate),
+            ("Vault", Vault),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            s.add(
+                rect(x + n as i32 * (third + 6), h - 96, third, 36),
+                label,
+                14,
+                white,
+                tile,
+                action,
+            );
+        }
+        s.add(rect(x, h - 52, width, 38), "RIFT Boost", -15, 0x101010, accent, Boost);
+    }
 }
+fn s_theme(app: &App) -> usize {
+    app.num("theme").min(3)
+}
+/// Tonos de acento de un clic.
+pub const PALETTE: [u32; 7] = [
+    0xff4035, 0xff9f43, 0xffd166, 0x3ddc84, 0x68dafa, 0xb18aff, 0xff6fae,
+];
 /// Aclara los colores muy oscuros: el acento se usa como texto y como fondo de botones.
 pub fn legible(color: u32) -> u32 {
     let mut c = [color >> 16 & 255, color >> 8 & 255, color & 255];
@@ -648,7 +808,7 @@ unsafe extern "system" fn edit_proc(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
         r.left += 3;
         DrawTextW(
             dc,
-            wide("Buscar o escribir una URL").as_ptr(),
+            wide(&tr("Buscar o escribir una URL")).as_ptr(),
             -1,
             &mut r,
             DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,

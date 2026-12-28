@@ -18,6 +18,9 @@ pub struct Mini {
     blank: bool,
 }
 const M: i32 = 5;
+pub fn holds(id: usize) -> bool {
+    OWNER.with(Cell::get) == Some(id)
+}
 fn button(w: i32, x: i32) -> i32 {
     let d = (w / 10).clamp(21, 36);
     if x < 4 * d {
@@ -245,6 +248,10 @@ unsafe extern "system" fn toolbar(t: HWND, msg: u32, wp: usize, lp: isize) -> is
 unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> isize {
     match msg {
         WM_NCCALCSIZE => 0,
+        // Sin esto, Windows pinta su marco gris clásico al activar la ventana o cambiar su orden.
+        WM_NCPAINT => 0,
+        WM_NCACTIVATE => 1,
+
         WM_NCHITTEST => design::edge(hwnd, lp, M).unwrap_or(HTCAPTION as _),
         WM_NCLBUTTONDBLCLK => {
             full(hwnd);

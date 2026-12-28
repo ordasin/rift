@@ -1,5 +1,37 @@
 # Cambios de RIFT
 
+## 0.7.0 · Uso diario, idiomas y nuevo aspecto
+
+### Novedades
+
+- **Actualización automática:** RIFT consulta GitHub una vez al día, descarga la versión nueva, comprueba su huella SHA-256 y la usa al volver a abrirlo. Nunca durante una partida. Se desactiva en Ajustes → Actualizar solo. La 0.6 no la incluye: ese salto se hace a mano.
+- **Pestaña privada** (Ctrl + Mayús + N): no guarda historial, cookies ni sesiones. Los enlaces que abre también son privados.
+- **Reabrir pestaña cerrada** (Ctrl + Mayús + T), hasta 25 por sesión.
+- **Buscador a elegir:** DuckDuckGo, Google, Bing, Brave Search, Ecosia o Qwant.
+- **Importar favoritos** de Chrome, Edge, Brave, Vivaldi y Opera. Los favoritos y el historial se muestran por su título.
+- **Navegador predeterminado:** RIFT se registra en Windows y los enlaces de otros programas se abren en la ventana que ya esté abierta.
+- **Indicador de RAM y CPU** rediseñado, con barras y un color que avisa si el consumo sube.
+- **Sugerencias rehechas:** un único panel redondeado bajo el buscador, con iconos, títulos y la coincidencia resaltada. Se elige con las flechas, Intro o el ratón. Incluye pestañas abiertas, favoritos, historial y búsquedas anteriores. Dentro de una web ya no empuja la página. Solo aparece con RIFT activo.
+- **Panel de descargas** (Ctrl + J): progreso, cancelar, reintentar, abrir el archivo o su carpeta. El icono de la barra muestra el avance. La lista dura hasta cerrar RIFT; los archivos se conservan.
+- **Diez idiomas:** español, inglés, portugués, francés, alemán, italiano, catalán, polaco, ruso y chino simplificado. RIFT sigue el de Windows y se cambia al momento en Ajustes → Aspecto → Idioma. Al reiniciar, también se pide ese idioma a las webs.
+- **Traducir esta página**, en el menú del botón derecho, al idioma de RIFT. Abre la versión de Google Traductor en otra pestaña. La dirección solo se envía a Google al elegir la opción. No funciona en páginas que requieren tu sesión.
+- **Bloqueador ampliado:** de 36 a más de 250 dominios de anuncios, seguimiento y ventanas emergentes. Retira huecos de anuncios habituales y bloquea ventanas que se abren sin un clic. Puedes añadir dominios en Ajustes → Mis dominios bloqueados. No elimina los anuncios de vídeo de YouTube.
+- **Aspecto:** accesos translúcidos, pestaña activa con marca de color, paneles con iconos y tarjetas, temas con muestra, siete colores de acento, gráficas con relleno, etiquetas de ayuda y avisos dentro de la ventana.
+- **Accesos del inicio editables:** hasta ocho. Se añaden con el botón Añadir o con clic derecho en una pestaña; con clic derecho en el acceso se mueven, renombran o quitan. En ventanas pequeñas solo se ven los que caben.
+- **Menú del botón derecho oscuro** en las webs, con las mismas opciones. La ventana flotante conserva el de Edge.
+- **Preguntas y avisos con el estilo de RIFT** en lugar de las ventanas de Windows.
+- Las pestañas fijadas de Twitch, Steam, YouTube y Discord muestran su icono sin cargar la página.
+
+### Correcciones
+
+- Windows podía dibujar un marco gris clásico alrededor de la ventana.
+- Una pestaña con una descarga en curso ya no se suspende. RIFT avisa antes de cerrarla.
+- Los enlaces que solo descargan ya no dejan una pestaña en blanco.
+- Al cerrar una pestaña abierta desde un enlace se vuelve a la original.
+- Borrar el historial borra también los títulos guardados para las sugerencias, salvo los de favoritos.
+- RIFT pasa a tener licencia MIT.
+- El ejecutable incluye el autor y la versión en sus propiedades.
+
 ## 0.6.0 · Hibernación, Vault, Ghost y Boost
 
 ### Novedades

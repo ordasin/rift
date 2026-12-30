@@ -1,5 +1,13 @@
 # Cambios de RIFT
 
+## 0.13.1 · Correcciones
+
+- «Guardar la página entera» salía cortada con la web ampliada y con franjas blancas con la web reducida. Ahora sale completa a cualquier tamaño.
+- Una captura se apunta en la lista de Descargas al momento, no solo al cerrar RIFT.
+- Si quitas «Color según el fondo», elegir otra foto ya no lo vuelve a activar.
+- El reloj compacto se ajusta al ancho de la fecha nueva a medianoche.
+- En la lista de todas las pestañas, «Nueva pestaña» salía en español en los demás idiomas, y las privadas no se distinguían.
+
 ## 0.13.0 · Capturas y color a tu gusto
 
 ### Nuevo

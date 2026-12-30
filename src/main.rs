@@ -1356,7 +1356,7 @@ impl App {
  Favicon(id,pic)=>{if let Some(p)=&pic{if let Some(t)=self.tabs.iter().find(|t|t.id==id){self.site_icon(&t.url,p)}}if let Some(t)=self.tabs.iter_mut().find(|t|t.id==id){t.icon=pic}else{return true}},
  Audio(id,yes)=>{if let Some(t)=self.tabs.iter_mut().find(|t|t.id==id){t.audio=yes}else if let Some(m)=&mut self.mini{if m.tab.id==id{m.tab.audio=yes}}else{return true}},
  Suspend=>{let old=self.manual;self.manual=true;self.manage_views();self.manual=old;},
- Choose=>{if let Some(path)=design::pick(hwnd){self.config["picture"]=json!(path);self.config["wall"]=json!(3);self.set_match(true);if self.tabs[i].view.is_none(){self.background()}self.save();}},
+ Choose=>{if let Some(path)=design::pick(hwnd){self.config["picture"]=json!(path);self.config["wall"]=json!(3);if !self.on("match_off"){self.set_match(true)}if self.tabs[i].view.is_none(){self.background()}self.save();}},
  Dismiss=>{self.query.clear();self.panel=0},
  Typed(raw)=>{let field=raw as HWND;if (cfg!(not(feature="probe"))&&GetFocus()!=field)||self.on("no_suggest")||(field==self.edit&&self.last_url==self.tabs[i].url&&{let mut b=vec![0;GetWindowTextLengthW(field)as usize+1];let n=GetWindowTextW(field,b.as_mut_ptr(),b.len()as _);String::from_utf16_lossy(&b[..n as usize])==self.last_url}){return true}
  let mut buf=[0u16;512];let n=GetWindowTextW(field,buf.as_mut_ptr(),512);
@@ -1403,6 +1403,7 @@ impl App {
  if IsIconic(hwnd)!=0{return true}
  self.tell_news();
  if old!=self.gaming(){self.layout();return true}
+ let day=design::now().1;if self.num("clock")==2&&SCENE.with_borrow(|s|s.labels.iter().any(|l|matches!(l.5,Clock)&&l.2==14&&!l.1.is_empty()&&l.1!=day)){self.layout()}
  if self.panel==1{
  SCENE.with_borrow_mut(|s|{s.samples.clone_from(&self.meter.samples);let body=s.body;for (i,l) in s.labels.iter().enumerate(){if let Some(Some(settings::Side::Value(v)))=s.rows.get_mut(&i){if l.1==tr("Memoria"){*v=format!("{} MiB",self.meter.private>>20)}else if l.1==tr("Procesador"){*v=format!("{:.1} %",self.meter.cpu)}}}
  InvalidateRect(hwnd,&rect(body,BAR,s.width-body,s.height-BAR),0);});}
@@ -1457,7 +1458,7 @@ impl App {
  Section(n)=>{self.section.set(n);self.scroll.set(0);anim::turn(hwnd);self.layout();return true},
  Settings=>{self.panel=if self.panel==3{0}else{3};self.scroll.set(0)},
  Scroll(d)=>{if matches!(self.panel,2..=4){let from=self.scroll.get() as i32;self.scroll.set(self.scroll.get().saturating_add_signed(d as isize));if self.panel>2{let (max,step)=SCENE.with_borrow(|s|(s.room,s.step));self.scroll.set(self.scroll.get().min(max));let by=self.scroll.get() as i32-from;if by==0{return true}anim::roll(hwnd,by*step);}self.layout();}return true},
- Toggle("match")=>{self.set_match(!self.on("match"));if self.tabs[i].view.is_none(){self.background()}self.save();},
+ Toggle("match")=>{let on=!self.on("match");self.set_match(on);self.config["match_off"]=json!(!on);if self.tabs[i].view.is_none(){self.background()}self.save();},
  Tone(turn,c)=>{if turn!=self.toned||!self.on("match"){return true}
  if c.is_none(){self.notify("Esta foto casi no tiene color: se usa el del tema.")}
  self.config["accent"]=c.map_or(Value::Null,|c|json!(c));self.save();},
@@ -1470,7 +1471,7 @@ impl App {
  let Some(path)=&t.path else{self.notify("No se pudo hacer la captura.");return true};
  let place=path.parent().map_or(String::new(),|p|p.display().to_string());
  self.notify(&lang::fill(if t.cut{"La página es muy larga: se ha guardado la primera parte en {}"}else{"Captura guardada en {}"},&[&place]));
- down::add(path.clone(),t.size,t.private);self.save();},
+ down::add(path.clone(),t.size,t.private);self.keep_downloads();},
  Toggle(k)=>{self.query.clear();self.config[k]=json!(!self.on(k));self.shield();anim::STILL.store(self.on("no_anim"),std::sync::atomic::Ordering::Relaxed);if k=="hush"{self.manage_views()}if k=="no_pass"{for t in &self.tabs{if let Some(v)=&t.view{engine::passwords(v,!self.on(k)&&!t.private)}}}if k=="full_video"||k=="ultra"{for t in &self.tabs{self.tune(t,false)}if let Some(m)=&self.mini{self.tune(&m.tab,true)}}self.save();},
  Set(k,n)=>{if k=="wall"&&n==2&&!self.root.join("fondo.png").exists(){self.notify(&lang::fill("Guarda una imagen PNG en {} y vuelve a elegir esta opción.",&[&self.root.join("fondo.png").to_string_lossy()]));return true}
  self.config[k]=json!(n);if k=="engine"{seek::set(n)}if k=="scheme"||k=="track"{self.taste()}if k=="lang"&&lang::set(n){for f in[self.edit,self.search]{InvalidateRect(f,null_mut(),1);}}if k=="theme"{self.config["wall"]=json!(0);self.config["accent"]=Value::Null;self.config["match"]=json!(false)}if k=="accent"{self.config["match"]=json!(false)}if k=="wall"{self.match_color()}if matches!(k,"wall"|"theme"|"accent")&&self.tabs[i].view.is_none(){self.background()}self.save();},
@@ -1481,7 +1482,7 @@ impl App {
  if items.len()==1{items.push(("Sin páginas guardadas".into(),NoneOp))}
  if !fav{items.push(("Borrar historial…".into(),Clear))}
  menu(hwnd,items);return true},
- AllTabs=>{menu(hwnd,self.tabs.iter().enumerate().map(|(n,t)|(format!("{}  {}",n+1,if t.title.is_empty(){if t.url.is_empty(){"Nueva pestaña"}else{&t.url}}else{&t.title}),Select(n))).collect());return true},
+ AllTabs=>{menu(hwnd,self.tabs.iter().enumerate().map(|(n,t)|(format!("{}  {}",n+1,if t.title.is_empty(){if t.url.is_empty(){tr(if t.private{"Pestaña privada"}else{"Nueva pestaña"})}else{t.url.clone()}}else{t.title.clone()}),Select(n))).collect());return true},
  Clear=>{if ask::confirm(hwnd,"¿Borrar las direcciones del historial de RIFT?","Borrar historial…"){self.forget();}},
  Downloads=>{self.scroll.set(0);self.panel=if self.panel==4{0}else{4};self.query.clear()},
  Reroute(id,s)=>{if let Some(v)=self.tabs.iter().chain(self.mini.iter().map(|m|&m.tab)).find(|t|t.id==id).and_then(|t|t.view.as_ref()){let _=v.load_url(&s);}return true},

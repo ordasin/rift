@@ -67,16 +67,14 @@ pub unsafe fn take(v: &WebView, hwnd: HWND, order: Order) {
         return;
     }
     // Página entera: primero su tamaño y después la imagen, sin mover lo que se está viendo.
-    let mut scale = 1.;
-    let _ = v.controller().ZoomFactor(&mut scale);
+    let (mut zoom, mut dpi) = (1., 1.);
+    let _ = v.controller().ZoomFactor(&mut zoom);
     if let Ok(c) = v.controller().cast::<ICoreWebView2Controller3>() {
-        let mut dpi = 1.;
         let _ = c.RasterizationScale(&mut dpi);
-        scale *= dpi;
     }
     let page = web.clone();
     let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |r, text| {
-        let Some((clip, cut)) = r.ok().and_then(|_| area(&text, scale)) else {
+        let Some((clip, cut)) = r.ok().and_then(|_| area(&text, zoom, dpi)) else {
             finish(hwnd, Taken::default());
             return Ok(());
         };
@@ -102,23 +100,26 @@ pub unsafe fn take(v: &WebView, hwnd: HWND, order: Order) {
     }
 }
 /// Zona que ocupa la página entera y si ha habido que recortarla.
-fn area(metrics: &str, scale: f64) -> Option<(Value, bool)> {
+/// La página da su tamaño sin ampliar, pero la foto se pide con la ampliación incluida.
+fn area(metrics: &str, zoom: f64, dpi: f64) -> Option<(Value, bool)> {
     let v: Value = serde_json::from_str(metrics).ok()?;
     let size = &v["cssContentSize"];
-    let (w, h) = (size["width"].as_f64()?, size["height"].as_f64()?);
+    let (w, h) = (size["width"].as_f64()? * zoom, size["height"].as_f64()? * zoom);
     if w < 1. || h < 1. {
         return None;
     }
-    let most = (TALLEST / scale.max(0.1)).floor();
+    let most = (TALLEST / dpi.max(0.1)).floor();
     Some((json!({"x":0,"y":0,"width":w.min(most),"height":h.min(most),"scale":1}), h > most))
 }
 #[test]
 fn areas() {
     let page = r#"{"cssContentSize":{"x":0,"y":0,"width":1200,"height":20000}}"#;
-    let (clip, cut) = area(page, 1.).unwrap();
+    let (clip, cut) = area(page, 1., 1.).unwrap();
     assert_eq!((clip["width"].as_f64(), clip["height"].as_f64(), cut), (Some(1200.), Some(16384.), true));
-    assert!(!area(page, 0.5).unwrap().1);
-    assert!(area("{}", 1.).is_none());
+    let (clip, cut) = area(page, 0.5, 1.).unwrap();
+    assert_eq!((clip["width"].as_f64(), clip["height"].as_f64(), cut), (Some(600.), Some(10000.), false));
+    assert!(area(page, 0.5, 2.).unwrap().1);
+    assert!(area("{}", 1., 1.).is_none());
 }
 /// Base64 a bytes.
 fn plain(text: &str) -> Option<Vec<u8>> {

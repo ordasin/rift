@@ -63,6 +63,9 @@ fn glyph(name: &str) -> &'static str {
         "Tema de las webs" => "\u{e706}",
         "Animaciones" => "\u{e916}",
         "Reloj y fecha" => "\u{e823}",
+        "Estilo del reloj" => "\u{e8d2}",
+        "Color según el fondo" => "\u{ef3c}",
+        "Capturar la página" => "\u{e722}",
         "Protección contra rastreo" => "\u{ea18}",
         "Preferir HTTPS" => "\u{e72e}",
         "Limpiar enlaces" => "\u{e71b}",
@@ -141,6 +144,9 @@ fn about(name: &str) -> &'static str {
         "Tema de las webs" => "Para las que tienen modo oscuro",
         "Animaciones" => "Quítalas para gastar algo menos",
         "Reloj y fecha" => "En la página de inicio",
+        "Estilo del reloj" => "Clásico, fino o compacto",
+        "Color según el fondo" => "Sale de la foto que elijas",
+        "Capturar la página" => "Lo que se ve o la web entera",
         "Protección contra rastreo" => "Con Estricta puede fallar alguna web",
         "Borrar cookies y caché…" => "Cierra tu sesión en todas las webs",
         "Borrar historial al cerrar" => "Cada vez que cierres RIFT",
@@ -169,6 +175,7 @@ impl App {
         add("Buscador", value(seek::name().into()), Engines);
         let zoom = t.view.as_ref().map_or(100, |v| unsafe { engine::zoom(v) });
         add("Tamaño de la página", value(format!("{zoom} %")), if t.view.is_some() { ZoomMenu } else { NoneOp });
+        add("Capturar la página", open(), CaptureMenu);
         add("Sugerencias locales", Some(Side::Switch(!self.on("no_suggest"))), Toggle("no_suggest"));
         let folder = self.config["folder"].as_str().and_then(|f| f.trim_end_matches('\\').rsplit('\\').next());
         add("Carpeta de descargas", value(folder.unwrap_or("›").into()), DownPlace);
@@ -240,10 +247,12 @@ impl App {
             Some(l) => l.0,
             None => "Automático",
         };
+        add("Color según el fondo", on("match"), Toggle("match"));
         add("Idioma", value(name.into()), Languages);
         add("Vista previa de pestañas", Some(Side::Switch(!self.on("no_peek"))), Toggle("no_peek"));
         add("Consumo en la barra", on("meter"), Toggle("meter"));
         add("Reloj y fecha", Some(Side::Switch(!self.on("no_clock"))), Toggle("no_clock"));
+        add("Estilo del reloj", value(self.clock().into()), Set("clock", (self.num("clock") + 1) % design::CLOCKS.len()));
         add("Animaciones", Some(Side::Switch(!self.on("no_anim"))), Toggle("no_anim"));
         let scheme = self.num("scheme").min(2);
         add(

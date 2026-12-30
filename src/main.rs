@@ -20,6 +20,7 @@ mod pop;
 mod session;
 mod settings;
 mod setup;
+mod shots;
 mod stage;
 mod tabs;
 mod sites;
@@ -201,6 +202,12 @@ enum Action {
     MakeDefault,
     Install,
     WebMenu(Rc<engine::PageMenu>),
+    CaptureMenu,
+    /// Página entera, y si va al portapapeles.
+    Capture(bool, bool),
+    Taken(Rc<shots::Taken>),
+    /// Color del fondo que se pidió con ese número.
+    Tone(usize, Option<u32>),
     SiteNew,
     SiteTab(usize),
     SiteMenu(usize),
@@ -283,6 +290,7 @@ unsafe fn shortcut(key: u32) -> Option<Action> {
         return Some(match key {
             84 if shift => Reopen,
             78 if shift => NewPrivate,
+            83 if shift => CaptureMenu,
             84 => New,
             87 => Close(usize::MAX),
             76 => Focus,
@@ -362,6 +370,8 @@ struct App {
     dirty: Cell<bool>,
     /// Desde cuándo espera la interfaz por un aviso de una página.
     stale: Option<Instant>,
+    /// Cuántos colores de fondo se han pedido: solo vale el último.
+    toned: usize,
     /// Última distribución dibujada: ancho, alto, tema, borde del panel, fondo y si hay página.
     shown: Cell<(i32, i32, usize, i32, usize, bool)>,
     warm: Option<(Instant, Rc<RefCell<engine::Warm>>)>,
@@ -541,8 +551,47 @@ impl App {
         }
     }
     unsafe fn background(&self) {
-        let theme = self.num("theme").min(design::LAST);
+        let (path, view) = self.scenery();
         let color = self.accent();
+        wallpaper(self.win.0, path.as_deref(), view.map(|v| (v, color)));
+    }
+    fn clock(&self) -> &'static str {
+        design::CLOCKS[self.num("clock").min(design::CLOCKS.len() - 1)]
+    }
+    /// Con «Color según el fondo», pide el de la foto actual. Un fondo dibujado ya usa el del tema.
+    unsafe fn match_color(&mut self) {
+        if !self.on("match") {
+            return;
+        }
+        let Some(path) = self.scenery().0 else {
+            self.config["accent"] = Value::Null;
+            return;
+        };
+        self.toned += 1;
+        let (turn, hwnd) = (self.toned, self.win.0 as isize);
+        let job = std::thread::spawn(move || {
+            let small = fs::read(path).ok().and_then(|b| design::Picture::shrink(&b, 96, 400));
+            let c = small.and_then(|(_, p)| design::dominant(&p)).map_or(0, |c| c as isize | 1 << 24);
+            PostMessageW(hwnd as HWND, ui::TONE, turn, c);
+        });
+        ui::JOBS.with_borrow_mut(|j| {
+            j.retain(|j| !j.is_finished());
+            j.push(job);
+        });
+    }
+    /// Activa el color del fondo y recuerda el que había, o lo devuelve.
+    unsafe fn set_match(&mut self, on: bool) {
+        if on && !self.on("match") {
+            self.config["accent_own"] = self.config["accent"].clone();
+        } else if !on && self.on("match") {
+            self.config["accent"] = self.config["accent_own"].take();
+        }
+        self.config["match"] = json!(on);
+        self.match_color();
+    }
+    /// Foto o fondo dibujado que toca ahora.
+    fn scenery(&self) -> (Option<PathBuf>, Option<usize>) {
+        let theme = self.num("theme").min(design::LAST);
         let photo = |theme| match theme {
             1 => Some(self.root.join("design05/phantom.png")),
             2 => Some(self.root.join("design05/ice.png")),
@@ -559,12 +608,11 @@ impl App {
             _ => (None, None),
         };
         // Sin elección propia, o si su imagen ya no existe, manda el tema.
-        let (path, view) = match (path, view, design::VIEW[theme]) {
+        match (path, view, design::VIEW[theme]) {
             (None, None, Some(v)) => (None, Some(v)),
             (None, None, None) => (photo(theme), None),
             other => (other.0, other.1),
-        };
-        wallpaper(self.win.0, path.as_deref(), view.map(|v| (v, color)));
+        }
     }
     fn accent(&self) -> u32 {
         let theme = self.num("theme").min(design::LAST);
@@ -864,8 +912,26 @@ impl App {
                 );
                 if !self.on("no_clock") && h >= 555 && body >= 550 {
                     let (time, date) = design::now();
-                    s.add(rect(26, BAR + 21, 177, 49), time, -41, white, 0, Clock);
-                    s.add(rect(26, BAR + 70, 238, 28), date, 17, white, 0, Clock);
+                    let look = self.num("clock");
+                    if look == 2 {
+                        // Una pastilla de cristal del ancho justo.
+                        let long = ui::measure(&date, 14);
+                        s.add(rect(26, BAR + 22, long + 98, 42), "", 14, white, dark, Clock);
+                        s.look(|l| l.glass = true);
+                        s.add(rect(39, BAR + 22, 62, 42), time, -18, white, 0, Clock);
+                        s.add(rect(101, BAR + 22, long + 14, 42), date, 14, white, 0, Clock);
+                    } else {
+                        let big = look == 1 && h >= 660;
+                        let (time_at, size, date_at) = if big {
+                            (rect(18, BAR + 12, 300, 98), ui::THIN, rect(22, BAR + 108, 320, 32))
+                        } else {
+                            (rect(22, BAR + 19, 190, 53), -41, rect(22, BAR + 68, 300, 32))
+                        };
+                        for (r, text, size) in [(time_at, time, size), (date_at, date, 17)] {
+                            s.add(r, text, size, white, 0, Clock);
+                            s.look(|l| l.shadow = true);
+                        }
+                    }
                 }
                 if self.query.is_empty() || !self.searching || self.on("no_suggest") {
                     let mut tiles: Vec<(String, Option<String>)> = sites::list(&self.config)
@@ -1290,7 +1356,7 @@ impl App {
  Favicon(id,pic)=>{if let Some(p)=&pic{if let Some(t)=self.tabs.iter().find(|t|t.id==id){self.site_icon(&t.url,p)}}if let Some(t)=self.tabs.iter_mut().find(|t|t.id==id){t.icon=pic}else{return true}},
  Audio(id,yes)=>{if let Some(t)=self.tabs.iter_mut().find(|t|t.id==id){t.audio=yes}else if let Some(m)=&mut self.mini{if m.tab.id==id{m.tab.audio=yes}}else{return true}},
  Suspend=>{let old=self.manual;self.manual=true;self.manage_views();self.manual=old;},
- Choose=>{if let Some(path)=design::pick(hwnd){self.config["picture"]=json!(path);self.config["wall"]=json!(3);if self.tabs[i].view.is_none(){self.background()}self.save();}},
+ Choose=>{if let Some(path)=design::pick(hwnd){self.config["picture"]=json!(path);self.config["wall"]=json!(3);self.set_match(true);if self.tabs[i].view.is_none(){self.background()}self.save();}},
  Dismiss=>{self.query.clear();self.panel=0},
  Typed(raw)=>{let field=raw as HWND;if (cfg!(not(feature="probe"))&&GetFocus()!=field)||self.on("no_suggest")||(field==self.edit&&self.last_url==self.tabs[i].url&&{let mut b=vec![0;GetWindowTextLengthW(field)as usize+1];let n=GetWindowTextW(field,b.as_mut_ptr(),b.len()as _);String::from_utf16_lossy(&b[..n as usize])==self.last_url}){return true}
  let mut buf=[0u16;512];let n=GetWindowTextW(field,buf.as_mut_ptr(),512);
@@ -1317,7 +1383,7 @@ impl App {
  Loading(id,stage)=>{if let Some(n)=self.tabs.iter().position(|t|t.id==id){self.tabs[n].loading=stage;self.apply_zoom(&self.tabs[n]);if let Some(v)=&self.tabs[n].view{engine::backdrop(v,if stage==30||stage==70{design::BARS[self.num("theme").min(design::LAST)]}else{0xffffff});}if n==self.active{SCENE.with_borrow_mut(|s|{s.progress=stage;InvalidateRect(hwnd,&rect(0,BAR-3,s.width,3),0);});anim::progress(hwnd,stage);}}return true},
  TabMenu(n)=>{if let Some(t)=self.tabs.get(n){let mut items=vec![(if t.fixed{"Soltar pestaña"}else{"Fijar pestaña"}.to_owned(),if t.fixed||allowed(&t.url)&&!t.private{FixTab(n)}else{NoneOp})];if allowed(&t.url){items.push(("Añadir al inicio".into(),SiteTab(n)))}items.extend(self.group_items(n));if !t.fixed{items.push(("Cerrar pestaña".into(),Close(n)))}if !self.closed.is_empty(){items.push(("Reabrir pestaña cerrada".into(),Reopen))}menu(hwnd,items)}return true},
  FixTab(n)=>{if !self.fix_tab(n){self.notify("Puedes fijar hasta 8 pestañas.");return true}},
- Accent=>{if let Some(c)=design::pick_color(hwnd,SCENE.with_borrow(|s|s.color)){self.config["accent"]=json!(design::legible(c));if self.tabs[i].view.is_none(){self.background()}self.save();}},
+ Accent=>{if let Some(c)=design::pick_color(hwnd,SCENE.with_borrow(|s|s.color)){self.config["match"]=json!(false);self.config["accent"]=json!(design::legible(c));if self.tabs[i].view.is_none(){self.background()}self.save();}},
  Boost=>{self.manual=true;self.panel=0;self.query.clear();self.hibernate();ShowWindow(hwnd,SW_MINIMIZE);self.manage_views()},
  Vault=>{self.vault_menu();return true},
  VaultStore=>{self.vault_store();focus=true},
@@ -1341,7 +1407,7 @@ impl App {
  SCENE.with_borrow_mut(|s|{s.samples.clone_from(&self.meter.samples);let body=s.body;for (i,l) in s.labels.iter().enumerate(){if let Some(Some(settings::Side::Value(v)))=s.rows.get_mut(&i){if l.1==tr("Memoria"){*v=format!("{} MiB",self.meter.private>>20)}else if l.1==tr("Procesador"){*v=format!("{:.1} %",self.meter.cpu)}}}
  InvalidateRect(hwnd,&rect(body,BAR,s.width-body,s.height-BAR),0);});}
  SCENE.with_borrow_mut(|s|{s.gauges=Some(self.meter.gauges());s.samples.clone_from(&self.meter.samples);for (r,v,_,_,_,act) in &mut s.labels{
- if matches!(act,Clock){let(time,date)=design::now();let next=if r.top==BAR+21{time}else{date};if next!=*v{*v=next;InvalidateRect(hwnd,r,0);}} if r.top==5&&matches!(act,Panel(1))&&r.right-r.left>100{v.clone_from(&self.meter.text);InvalidateRect(hwnd,r,0);}
+ if matches!(act,Clock){let(time,date)=design::now();if v.is_empty(){continue}let next=if v.len()==5&&v.as_bytes()[2]==b':'{time}else{date};if next!=*v{*v=next;InvalidateRect(hwnd,r,0);}} if r.top==5&&matches!(act,Panel(1))&&r.right-r.left>100{v.clone_from(&self.meter.text);InvalidateRect(hwnd,r,0);}
  }});
  return true},
  New=>{self.active=self.tabs.len();self.tabs.push(Tab::default());focus=true},
@@ -1391,9 +1457,23 @@ impl App {
  Section(n)=>{self.section.set(n);self.scroll.set(0);anim::turn(hwnd);self.layout();return true},
  Settings=>{self.panel=if self.panel==3{0}else{3};self.scroll.set(0)},
  Scroll(d)=>{if matches!(self.panel,2..=4){let from=self.scroll.get() as i32;self.scroll.set(self.scroll.get().saturating_add_signed(d as isize));if self.panel>2{let (max,step)=SCENE.with_borrow(|s|(s.room,s.step));self.scroll.set(self.scroll.get().min(max));let by=self.scroll.get() as i32-from;if by==0{return true}anim::roll(hwnd,by*step);}self.layout();}return true},
+ Toggle("match")=>{self.set_match(!self.on("match"));if self.tabs[i].view.is_none(){self.background()}self.save();},
+ Tone(turn,c)=>{if turn!=self.toned||!self.on("match"){return true}
+ if c.is_none(){self.notify("Esta foto casi no tiene color: se usa el del tema.")}
+ self.config["accent"]=c.map_or(Value::Null,|c|json!(c));self.save();},
+ CaptureMenu=>{if self.tabs[i].view.is_none(){self.notify("Abre una web para capturarla.");return true}
+ menu(hwnd,shots::WAYS.iter().map(|w|(w.0.into(),Capture(w.1,w.2))).collect());return true},
+ Capture(whole,copy)=>{let t=&self.tabs[i];let Some(v)=&t.view else{return true};
+ let site=if t.private{String::new()}else{Url::parse(&t.url).ok().and_then(|u|u.host_str().map(|h|h.trim_start_matches("www.").to_owned())).unwrap_or_default()};
+ shots::take(v,hwnd,shots::Order{whole,copy,site,private:t.private});return true},
+ Taken(t)=>{if t.copied{self.notify("Captura copiada.");return true}
+ let Some(path)=&t.path else{self.notify("No se pudo hacer la captura.");return true};
+ let place=path.parent().map_or(String::new(),|p|p.display().to_string());
+ self.notify(&lang::fill(if t.cut{"La página es muy larga: se ha guardado la primera parte en {}"}else{"Captura guardada en {}"},&[&place]));
+ down::add(path.clone(),t.size,t.private);self.save();},
  Toggle(k)=>{self.query.clear();self.config[k]=json!(!self.on(k));self.shield();anim::STILL.store(self.on("no_anim"),std::sync::atomic::Ordering::Relaxed);if k=="hush"{self.manage_views()}if k=="no_pass"{for t in &self.tabs{if let Some(v)=&t.view{engine::passwords(v,!self.on(k)&&!t.private)}}}if k=="full_video"||k=="ultra"{for t in &self.tabs{self.tune(t,false)}if let Some(m)=&self.mini{self.tune(&m.tab,true)}}self.save();},
  Set(k,n)=>{if k=="wall"&&n==2&&!self.root.join("fondo.png").exists(){self.notify(&lang::fill("Guarda una imagen PNG en {} y vuelve a elegir esta opción.",&[&self.root.join("fondo.png").to_string_lossy()]));return true}
- self.config[k]=json!(n);if k=="engine"{seek::set(n)}if k=="scheme"||k=="track"{self.taste()}if k=="lang"&&lang::set(n){for f in[self.edit,self.search]{InvalidateRect(f,null_mut(),1);}}if k=="theme"{self.config["wall"]=json!(0);self.config["accent"]=Value::Null}if matches!(k,"wall"|"theme"|"accent")&&self.tabs[i].view.is_none(){self.background()}self.save();},
+ self.config[k]=json!(n);if k=="engine"{seek::set(n)}if k=="scheme"||k=="track"{self.taste()}if k=="lang"&&lang::set(n){for f in[self.edit,self.search]{InvalidateRect(f,null_mut(),1);}}if k=="theme"{self.config["wall"]=json!(0);self.config["accent"]=Value::Null;self.config["match"]=json!(false)}if k=="accent"{self.config["match"]=json!(false)}if k=="wall"{self.match_color()}if matches!(k,"wall"|"theme"|"accent")&&self.tabs[i].view.is_none(){self.background()}self.save();},
  Favorite=>{let u=&self.tabs[i].url;if allowed(u){remember(&mut self.config,"favorites",u,true);self.save();}else{queue(Library(true))}},
  Library(fav)=>{
  let key=if fav{"favorites"}else{"history"};let mut items=vec![(tr(if fav{"Favoritos"}else{"Historial"}).to_uppercase(),NoneOp)];
@@ -1414,7 +1494,7 @@ impl App {
  DownClear=>{self.down_clear();self.keep_downloads();self.settle()},
  // La dirección solo sale del equipo al elegir la opción del menú.
  Translate(id)=>{if let Some(u)=self.tabs.iter().find(|t|t.id==id).and_then(|t|translated(&t.url)){queue(Link(id,u))}return true},
- WebMenu(page)=>{if let Some(command)=ui::web_menu(hwnd,&page.items){if command==engine::TRANSLATE{queue(Translate(page.tab))}else{page.choose(command)}}return true},
+ WebMenu(page)=>{if let Some(command)=ui::web_menu(hwnd,&page.items){if command==engine::TRANSLATE{queue(Translate(page.tab))}else if let Some(n)=engine::CAPTURE.iter().position(|c|*c==command){queue(Capture(shots::WAYS[n].1,shots::WAYS[n].2))}else{page.choose(command)}}return true},
  SiteMenu(n)=>{self.site_menu(n);return true},
  SiteNew=>self.site_new(),
  SiteTab(n)=>self.site_tab(n),
@@ -1428,7 +1508,7 @@ impl App {
  }}if let Some(t)=self.tabs.iter().find(|t|t.id==id){self.tune(t,false)}},
  Title(id,s)=>{if self.smoke&&s=="Resumed"{assert!(self.filter.count.get()>0);self.handle(Downloads);assert_eq!(self.panel,4);self.handle(Downloads);assert_eq!(self.panel,0);self.pop_out();let m=self.mini.as_ref().unwrap();assert_eq!(GetParent(m.tab.view.as_ref().unwrap().hwnd().0),m.hwnd);assert_ne!(GetWindowLongW(m.hwnd,GWL_EXSTYLE)as u32&WS_EX_TOPMOST,0);for (w,h) in [(240,200),(860,535),(480,334)]{SetWindowPos(m.hwnd,null_mut(),0,0,w,h,SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);let mut r=RECT::default();GetClientRect(m.hwnd,&mut r);let mut child=RECT::default();GetClientRect(m.tab.view.as_ref().unwrap().hwnd().0,&mut child);assert_eq!((child.right,child.bottom),(r.right-10,r.bottom-10));}mini::verify(m.hwnd);mini::verify_ghost(m.hwnd);mini::toggle_pin(m.hwnd);assert_eq!(GetWindowLongW(m.hwnd,GWL_EXSTYLE)as u32&WS_EX_TOPMOST,0);self.dock();assert!(self.mini.is_none());assert_eq!(GetParent(self.tabs[0].view.as_ref().unwrap().hwnd().0),hwnd);self.verify_session();return false} if self.smoke&&s=="RiftReady"&&self.tabs.len()==1{click(hwnd,Favorite);click(hwnd,New);queue(Protect);click(hwnd,Game)} if let Some(t)=self.tabs.iter_mut().find(|t|t.id==id){if t.title==s{return true}t.title=s}self.keep_title(id)},
  Paused(id,ok)=>{if self.smoke{assert!(ok);queue(Select(0));queue(Verify)} if let Some(t)=self.tabs.iter_mut().find(|t|t.id==id){if t.hidden.is_none()||t.protected{if let Some(v)=&t.view{engine::resume(v)}t.sleep=0}else{t.sleep=if ok{2}else{0};if !ok{return true}}}},
- Help=>self.alert("Ctrl + L   Dirección\nCtrl + T   Nueva pestaña\nCtrl + Shift + T   Reabrir pestaña cerrada\nCtrl + Shift + N   Nueva pestaña privada\nCtrl + W   Cerrar\nCtrl + Tab   Siguiente\nCtrl + D   Favorito\nCtrl + B   Favoritos\nCtrl + J   Descargas\nCtrl + H   Historial\nF5   Recargar\nF11   Pantalla completa\nCtrl + ,   Ajustes\n\nVentana flotante:\nCtrl + Alt + G   Ghost\nCtrl + Alt + P   Pausa\nRueda sobre su barra: opacidad\n\nGaming intenta suspender las pestañas ocultas sin audio. Protege las llamadas y los formularios importantes. Para añadir juegos, escribe un ejecutable por línea en juegos.txt en la carpeta de datos."),
+ Help=>self.alert("Ctrl + L   Dirección\nCtrl + T   Nueva pestaña\nCtrl + Shift + T   Reabrir pestaña cerrada\nCtrl + Shift + N   Nueva pestaña privada\nCtrl + W   Cerrar\nCtrl + Tab   Siguiente\nCtrl + D   Favorito\nCtrl + B   Favoritos\nCtrl + J   Descargas\nCtrl + H   Historial\nF5   Recargar\nF11   Pantalla completa\nCtrl + ,   Ajustes\nCtrl + Shift + S   Capturar la página\n\nVentana flotante:\nCtrl + Alt + G   Ghost\nCtrl + Alt + P   Pausa\nRueda sobre su barra: opacidad\n\nGaming intenta suspender las pestañas ocultas sin audio. Protege las llamadas y los formularios importantes. Para añadir juegos, escribe un ejecutable por línea en juegos.txt en la carpeta de datos."),
  Verify=>{if self.smoke{assert!(self.tabs.len()==2&&self.gaming()&&self.tabs[1].protected&&i==0&&self.tabs[0].sleep==0&&entries(&self.config,"history").len()==1&&entries(&self.config,"favorites").len()==1);self.tabs[0].view.as_ref().unwrap().evaluate_script("document.title='Resumed'").unwrap();}}
  }
         if passive {
@@ -1648,6 +1728,7 @@ fn main() {
             section: Cell::new(0),
             dirty: Cell::new(false),
             stale: None,
+            toned: 0,
             shown: Cell::default(),
             warm: None,
         };

@@ -20,6 +20,8 @@ impl Filter {
 }
 /// Orden propia de RIFT dentro del menú de una página. Las de Edge son positivas.
 pub const TRANSLATE: i32 = -7;
+/// Capturas: lo que se ve, la página entera y copiar lo que se ve.
+pub const CAPTURE: [i32; 3] = [-8, -9, -10];
 #[derive(Default)]
 pub struct Entry {
     pub label: String,
@@ -261,24 +263,13 @@ pub unsafe fn mute(v: &WebView, on: bool) {
 }
 /// Pide una imagen de la página. Se reduce en otro hilo y llega a la ventana como `SHOT`.
 pub unsafe fn snapshot(v: &WebView, hwnd: HWND, id: usize) {
-    use windows::Win32::System::Com::STREAM_SEEK_SET;
     let Some(data) = windows::Win32::UI::Shell::SHCreateMemStream(None) else {
         return;
     };
     let (copy, hwnd) = (data.clone(), hwnd as isize);
     let done = CapturePreviewCompletedHandler::create(Box::new(move |r| {
         r?;
-        let mut bytes = vec![];
-        let mut part = vec![0u8; 1 << 16];
-        copy.Seek(0, STREAM_SEEK_SET, None)?;
-        loop {
-            let mut n = 0;
-            copy.Read(part.as_mut_ptr().cast(), part.len() as u32, Some(&mut n)).ok()?;
-            if n == 0 {
-                break;
-            }
-            bytes.extend_from_slice(&part[..n as usize]);
-        }
+        let bytes = shots::drain(&copy)?;
         let job = std::thread::spawn(move || {
             let w = pop::CARD_W - 16;
             let Some((h, p)) = design::Picture::shrink(&bytes, w, w * 9 / 16) else {
@@ -401,6 +392,10 @@ pub unsafe fn attach(v: &WebView, id: usize, filter: Rc<Filter>) -> windows::cor
                     items.insert(0, line);
                     items.insert(0, Entry { label, on, command: TRANSLATE, ..Default::default() });
                 }
+                items.push(Entry { line: true, ..Default::default() });
+                let shot = |n: usize| Entry { label: tr(shots::WAYS[n].0), on: true, command: CAPTURE[n], ..Default::default() };
+                let children = (0..CAPTURE.len()).map(shot).collect();
+                items.push(Entry { label: tr("Capturar la página"), on: true, children, ..Default::default() });
                 a.SetHandled(true)?;
                 let wait = a.GetDeferral()?;
                 queue(WebMenu(Rc::new(PageMenu { items, tab: id, args: a, wait })));

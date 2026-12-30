@@ -30,7 +30,7 @@ pub fn here() -> bool {
     matches!((home(), std::env::current_exe()), (Some(h), Ok(e)) if same(&h, &e))
 }
 
-unsafe fn folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
+pub unsafe fn folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
     let mut p = null_mut();
     let ok = SHGetKnownFolderPath(id, 0, null_mut(), &mut p) == 0;
     let text = ok.then(|| windows::core::PCWSTR(p).to_string().ok()).flatten();

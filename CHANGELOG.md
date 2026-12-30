@@ -1,5 +1,17 @@
 # Cambios de RIFT
 
+## 0.13.0 · Capturas y color a tu gusto
+
+### Nuevo
+
+- Capturas de página: guarda lo que se ve, guarda la página entera o copia lo que se ve. Con el botón derecho, con Ctrl + Shift + S o desde Ajustes. Van a Imágenes › RIFT y salen también en Descargas. Las páginas de más de 16.384 píxeles de alto se guardan hasta ahí, y RIFT avisa.
+- Color según el fondo: al elegir una foto, RIFT saca de ella el color de botones, pestañas e interruptores. Se puede quitar en Personalizar y vuelve el que tenías.
+- Tres relojes para el inicio: clásico, fino y compacto. La hora y la fecha llevan una sombra suave y se leen también sobre fotos claras.
+
+### Aspecto
+
+- Descargas tiene la misma cabecera limpia y los mismos iconos finos que Ajustes, con un color para cada tipo de archivo.
+
 ## 0.12.0 · Más limpio y más elegante
 
 ### Aspecto

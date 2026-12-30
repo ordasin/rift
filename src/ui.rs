@@ -45,6 +45,7 @@ fn tip(a: &Action) -> Option<&'static str> {
         New => "Nueva pestaña · Ctrl + T",
         AllTabs => "Todas las pestañas",
         Close(_) => "Cerrar pestaña · Ctrl + W",
+        CaptureMenu => "Capturar la página · Ctrl + Shift + S",
         Settings => "Ajustes · Ctrl + ,",
         Section(n) => settings::SECTIONS[*n].0,
         Downloads => "Descargas · Ctrl + J",
@@ -262,6 +263,8 @@ pub const BAR: i32 = 96;
 const ARRIVED: u32 = WM_APP + 79;
 /// Llega la imagen reducida de una pestaña: cuál, tamaño y píxeles.
 pub const SHOT: u32 = WM_APP + 81;
+/// Color sacado del fondo: para qué fondo y cuál. 0 si no tiene ninguno.
+pub const TONE: u32 = WM_APP + 83;
 pub type Shot = (usize, i32, i32, Vec<u32>);
 /// Aspecto añadido a una etiqueta. Lo que no se indica se dibuja como siempre.
 #[derive(Default)]
@@ -279,6 +282,8 @@ pub struct Look {
     pub banner: bool,
     /// Icono fino y sin placa, y cabecera sin tarjeta.
     pub slim: bool,
+    /// Con sombra: se lee sobre cualquier fondo.
+    pub shadow: bool,
     pub icon: &'static str,
     /// Color propio de su sección de ajustes.
     pub tint: Option<u32>,
@@ -369,11 +374,14 @@ fn modern() -> bool {
     })
 }
 /// Un tamaño negativo pide negrita.
+/// Tamaño del reloj fino, que lleva su propia letra.
+pub const THIN: i32 = 84;
 pub unsafe fn font(size: i32) -> HFONT {
     let (face, weight, quality) = match (lang::target() == "zh-CN", size < 0) {
         (true, true) => ("Microsoft YaHei UI", 850, SMOOTH),
         (true, false) => ("Microsoft YaHei UI", 450, CLEAR),
         (_, true) => ("Segoe UI", 850, SMOOTH),
+        _ if size == THIN => ("Segoe UI Light", 300, SMOOTH),
         _ if modern() => ("Segoe UI Variable Text", 400, SMOOTH),
         _ => ("Segoe UI", 450, CLEAR),
     };
@@ -695,7 +703,7 @@ impl Scene {
         let old = SelectObject(dc, icons(fonts, if look.banner { 20 } else if look.slim { 18 } else { 15 }));
         let flags = DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS;
         // El color se reserva para lo que está activo o bajo el ratón. Borrar va siempre en rojo.
-        let quiet = if accent == 0xff5a5a { 0xf07070 } else { design::mix(0xc4c4ce, self.color, (heat * 100.) as u32) };
+        let quiet = if accent == 0xff5a5a { 0xf07070 } else if let Some(c) = look.tint { design::mix(c, 0xffffff, 22 + glow) } else { design::mix(0xc4c4ce, self.color, (heat * 100.) as u32) };
         SetTextColor(dc, rgb(if look.slim { quiet } else { 0xffffff }));
         if let Some(pic) = &look.pic {
             // El logo propio de un programa va sin placa.
@@ -1319,6 +1327,9 @@ impl Scene {
                     _ => {}
                 }
             }
+            if look.shadow {
+                design::shadow(dc, label, area);
+            }
             DrawTextW(
                 dc,
                 wide(label).as_ptr(),
@@ -1581,6 +1592,14 @@ pub unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             }
             0
         }
+        shots::TAKEN => {
+            queue(Action::Taken(Rc::new(*Box::from_raw(lp as *mut shots::Taken))));
+            0
+        }
+        TONE => {
+            queue(Action::Tone(wp, (lp > 0).then_some(lp as u32 & 0xffffff)));
+            0
+        }
         anim::FRAME => {
             anim::tick(hwnd);
             0
@@ -1604,6 +1623,11 @@ pub unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 13 => Select(lp as usize),
                 15 => ForgetSites,
                 16 => Game,
+                17 => Capture(lp & 1 != 0, lp & 2 != 0),
+                18 => Toggle("match"),
+                19 => Set("clock", lp as usize),
+                20 => Set("theme", lp as usize),
+                21 => Set("wall", lp as usize),
                 14 => Open(format!("http://localhost:{lp}/hola")),
                 _ => NoneOp,
             });

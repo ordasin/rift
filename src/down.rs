@@ -128,6 +128,11 @@ fn list_survives() {
     assert_eq!(dump().as_array().unwrap().len(), 1);
     ITEMS.take();
 }
+/// Un archivo que RIFT ya ha guardado por su cuenta, como una captura.
+pub fn add(path: PathBuf, size: i64, private: bool) {
+    let item = Item { key: next(), path, got: size, total: size, state: State::Done, private, ..Default::default() };
+    ITEMS.with_borrow_mut(|v| v.insert(0, item));
+}
 pub fn hide(tab: usize) {
     ITEMS.with_borrow_mut(|v| v.iter_mut().filter(|i| i.tab == tab).for_each(|i| i.private = true));
 }
@@ -697,7 +702,7 @@ impl App {
         });
         drop(old);
     }
-    pub fn down_rows(&self, s: &mut Scene, x: i32, width: i32, h: i32, accent: u32, tile: u32) {
+    pub fn down_rows(&self, s: &mut Scene, x: i32, width: i32, h: i32, tile: u32) {
         const STEP: i32 = 64;
         let (white, soft) = (0xf5f5fa, 0xbcbcc8);
         let top = BAR + 58;
@@ -721,14 +726,13 @@ impl App {
                 let text = if pace.is_empty() { part } else { format!("{part} · {pace}") };
                 (lang::fill("En curso: {}", &[&live.len().to_string()]), text)
             };
-            s.add(rect(x, top, width, 66), title, -17, 0xffffff, design::mix(tile, accent, 46), NoneOp);
+            s.add(rect(x, top, width, 46), title, -19, 0xffffff, 0, NoneOp);
             s.look(|l| {
-                l.tint = Some(accent);
-                l.icon = "\u{e896}";
                 l.detail = Some(text);
                 l.banner = true;
+                l.slim = true;
             });
-            let top = top + 76;
+            let top = top + 56;
             let count = v.iter().filter(|i| !i.out).count();
             let fit = (((h - 62 - top) / STEP).max(1) as usize).min(count);
             let first = self.scroll.get().min(count - fit);
@@ -778,7 +782,7 @@ impl App {
                 s.add(rect(x, y, width, STEP), name(&i.path), 14, if dim { soft } else { white }, 0, DownOpen(i.key));
                 s.look(|l| {
                     (l.icon, l.tint, l.detail) = (icon, Some(tint), Some(status));
-                    (l.flow, l.more) = (true, n + 1 < count);
+                    (l.flow, l.more, l.slim) = (true, n + 1 < count, true);
                     l.pic = i.pic.clone().filter(|_| i.state == State::Done && !gone);
                     l.done = (running && i.total > 0).then(|| (i.got as f32 / i.total as f32).clamp(0., 1.));
                 });

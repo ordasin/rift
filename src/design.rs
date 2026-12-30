@@ -318,6 +318,85 @@ fn vivid(argb: &[u32]) -> u32 {
     // Un color muy oscuro no se vería como brillo.
     if luma(c) < 80 { mix(c, 0xffffff, 28) } else { c }
 }
+/// Color que domina en una foto, listo para usarse como acento. Nada si es casi gris.
+pub fn dominant(p: &[u32]) -> Option<u32> {
+    const SIDES: usize = 24;
+    let mut bins = [[0u64; 4]; SIDES];
+    for c in p {
+        let part = [c >> 16 & 255, c >> 8 & 255, c & 255].map(|v| v as i32);
+        let (top, low) = (*part.iter().max().unwrap(), *part.iter().min().unwrap());
+        let d = top - low;
+        if d < 38 {
+            continue;
+        }
+        let [r, g, b] = part.map(|v| v as f32);
+        let hue = if part[0] == top {
+            (g - b) / d as f32 + 6.
+        } else if part[1] == top {
+            (b - r) / d as f32 + 2.
+        } else {
+            (r - g) / d as f32 + 4.
+        };
+        let bin = &mut bins[(hue * SIDES as f32 / 6.) as usize % SIDES];
+        let weight = (d * d) as u64;
+        (0..3).for_each(|n| bin[n] += part[n] as u64 * weight);
+        bin[3] += weight;
+    }
+    // Un tono y sus dos vecinos: mezclar tonos lejanos daría un marrón que no está en la foto.
+    let near = |n: usize, k: usize| [SIDES - 1, 0, 1].iter().map(|d| bins[(n + d) % SIDES][k]).sum::<u64>();
+    let best = (0..SIDES).max_by_key(|n| near(*n, 3))?;
+    let all = near(best, 3);
+    if all == 0 || all < p.len() as u64 * 60 {
+        return None;
+    }
+    let c = [0, 1, 2].map(|k| near(best, k) as f32 / all as f32);
+    let (top, low) = (c.iter().fold(0f32, |a, b| a.max(*b)), c.iter().fold(255f32, |a, b| a.min(*b)));
+    let depth = ((top - low) / top).clamp(0.55, 0.86);
+    let light = top.max(230.);
+    let lift = c.map(|v| light * (1. - depth * (1. - (v - low) / (top - low).max(1.))));
+    Some(legible(lift.iter().fold(0, |a, v| a << 8 | v.round().clamp(0., 255.) as u32)))
+}
+#[test]
+fn photo_color() {
+    let mut p = vec![0x808080; 900];
+    assert_eq!(dominant(&p), None);
+    p.extend([0xc02818; 80]);
+    p.extend([0x2050a0; 20]);
+    let c = dominant(&p).unwrap();
+    assert!(c >> 16 > 220 && c >> 8 & 255 < 90 && c & 255 < 90, "{c:x}");
+    assert_eq!(dominant(&[]), None);
+}
+/// Sombra suave de un texto, con la letra que `dc` tiene puesta: se lee sobre cualquier fondo.
+pub unsafe fn shadow(dc: HDC, text: &str, r: RECT) {
+    let (mut g, mut f, mut form, mut brush) = (null_mut(), null_mut(), null_mut(), null_mut());
+    if GdipCreateFromHDC(dc, &mut g) != 0 {
+        return;
+    }
+    GdipSetTextRenderingHint(g, TextRenderingHintAntiAlias);
+    if GdipCreateFontFromDC(dc, &mut f) == 0 {
+        GdipStringFormatGetGenericTypographic(&mut form);
+        GdipSetStringFormatLineAlign(form, StringAlignmentCenter);
+        let text = wide(text);
+        // Muchas copias casi transparentes, más juntas en el centro, hacen el desenfoque.
+        for (far, alpha) in [(4.5f32, 7u32), (3., 10), (1.5, 16)] {
+            GdipCreateSolidFill(alpha << 24, &mut brush);
+            for n in 0..12 {
+                let (y, x) = (n as f32 * std::f32::consts::TAU / 12.).sin_cos();
+                let area = RectF {
+                    X: r.left as f32 + x * far,
+                    Y: r.top as f32 + 1. + y * far,
+                    Width: (r.right - r.left) as f32,
+                    Height: (r.bottom - r.top) as f32,
+                };
+                GdipDrawString(g, text.as_ptr(), -1, f, &area, form, brush.cast());
+            }
+            GdipDeleteBrush(brush.cast());
+        }
+        GdipDeleteStringFormat(form);
+        GdipDeleteFont(f);
+    }
+    GdipDeleteGraphics(g);
+}
 #[test]
 fn vivid_ignores_grey() {
     assert_eq!(vivid(&[0xff808080, 0xffffffff, 0x00ff0000]), 0);
@@ -977,7 +1056,7 @@ impl App {
         } else if custom {
             self.custom_rows(s, x, width, h, tile);
         } else if self.panel == 4 {
-            self.down_rows(s, x, width, h, accent, tile);
+            self.down_rows(s, x, width, h, tile);
         } else {
             self.performance_rows(s, x, width, h, accent, tile);
         }
@@ -987,8 +1066,8 @@ impl App {
         let now = s.color;
         let step = width / 4;
         // Todo lo que sobresale por arriba o por abajo espera a la rueda del ratón.
-        const ALL: i32 = 26 + 2 * 72 + 6 + 40 + 26 + 2 * 66 + 8 + 5 * 37;
-        let (top, room) = (BAR + 54, h - BAR - 64);
+        const ALL: i32 = 26 + 2 * 72 + 6 + 40 + 26 + 2 * 66 + 8 + 7 * 37;
+        let (top, room) = (BAR + 54, h - BAR - 62);
         let most = ((ALL - room).max(0) as usize).div_ceil(37);
         let first = self.scroll.get().min(most);
         self.scroll.set(first);
@@ -1044,7 +1123,9 @@ impl App {
         let open = || Some(settings::Side::Value("\u{203a}".into()));
         let rows = vec![
             ("Elegir imagen…", "\u{eb9f}", open(), Choose),
+            ("Color según el fondo", "\u{ef3c}", Some(settings::Side::Switch(self.on("match"))), Toggle("match")),
             ("Reloj y fecha", "\u{e823}", flip("no_clock"), Toggle("no_clock")),
+            ("Estilo del reloj", "\u{e8d2}", Some(settings::Side::Value(self.clock().into())), Set("clock", (self.num("clock") + 1) % CLOCKS.len())),
             ("Sugerencias locales", "\u{e721}", flip("no_suggest"), Toggle("no_suggest")),
             ("Mostrar consumo", "\u{e9d9}", flip("meter"), Toggle("meter")),
             ("Más ajustes", "\u{e713}", open(), Settings),
@@ -1163,6 +1244,7 @@ impl App {
         s.add(rect(x, h - 52, width, 38), "RIFT Boost", -15, 0x101010, accent, Boost);
     }
 }
+pub const CLOCKS: [&str; 3] = ["Clásico", "Fino", "Compacto"];
 fn s_theme(app: &App) -> usize {
     app.num("theme").min(THEMES.len() - 1)
 }

@@ -85,16 +85,6 @@ pub const SECTIONS: [(&str, &str, &str); 7] = [
 ];
 /// Alto de una fila.
 pub const STEP: i32 = 54;
-/// Sitio y color del marcador, también a medio camino entre dos secciones.
-pub fn rail(at: f32) -> (f32, u32) {
-    let last = TINTS.len() - 1;
-    let at = at.clamp(0., last as f32);
-    let n = at as usize;
-    let color = design::mix(TINTS[n], TINTS[(n + 1).min(last)], (at.fract() * 100.) as u32);
-    (at, design::mix(color, 0x000000, 14))
-}
-/// Color de cada sección, en el mismo orden.
-const TINTS: [u32; 7] = [0x3d8bff, 0x8f6bff, 0xf0364a, 0x23b26d, 0xe0559b, 0xe08a1e, 0x1fa3b8];
 /// Explicación corta bajo el nombre de cada ajuste.
 fn about(name: &str) -> &'static str {
     match name {
@@ -343,18 +333,16 @@ impl App {
         for (n, (_, icon, _)) in SECTIONS.iter().enumerate() {
             let on = n == now;
             let r = rect(x - 6, top + n as i32 * 50, 44, 44);
-            let fg = if on { 0xffffff } else { design::mix(TINTS[n], 0xffffff, 48) };
+            let fg = if on { self.accent() } else { 0xa8a8b4 };
             s.add(r, *icon, 17, fg, 0, Section(n));
         }
         let (x, width) = (x + RAIL, width - RAIL);
-        let (name, icon, text) = SECTIONS[now];
-        let tint = TINTS[now];
-        s.add(rect(x, top, width, 66), name, -17, 0xffffff, design::mix(tile, tint, 46), NoneOp);
+        let (name, _, text) = SECTIONS[now];
+        s.add(rect(x, top, width, 46), name, -19, 0xffffff, 0, NoneOp);
         s.look(|l| {
-            l.tint = Some(tint);
-            l.icon = icon;
             l.detail = Some(tr(text));
             l.banner = true;
+            l.slim = true;
         });
         let rows: Vec<Row> = self
             .rows()
@@ -363,7 +351,7 @@ impl App {
             .nth(now)
             .unwrap_or_default()
             .to_vec();
-        let top = top + 76;
+        let top = top + 56;
         let count = rows.len();
         // Abajo queda siempre a la vista qué RIFT es este.
         let foot = h >= 560;
@@ -384,7 +372,7 @@ impl App {
             s.add(rect(x, top + (n as i32 - first as i32) * STEP, width, STEP), name, 14, 0xf5f5fa, 0, action);
             s.look(|l| {
                 l.icon = icon;
-                l.tint = Some(tint);
+                l.slim = true;
                 l.detail = Some(text);
                 l.flow = true;
                 l.more = n + 1 < count;
@@ -402,7 +390,7 @@ impl App {
             s.add(rect(x, h - 64, width, STEP), format!("RIFT {version}"), -14, 0xf5f5fa, tile, Section(SECTIONS.len() - 1));
             s.look(|l| {
                 l.icon = "\u{e895}";
-                l.tint = Some(TINTS[6]);
+                l.slim = true;
                 l.detail = Some(text);
                 l.joined = Some((true, true));
             });

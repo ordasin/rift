@@ -706,7 +706,7 @@ impl App {
             for (n, tab) in self.tabs.iter().enumerate().take(pins) {
                 let active = n == self.active;
                 let icon = design::icon(s, &tab.url, &tab.icon);
-                s.tabs.insert(n, (icon, tab.audio, active));
+                s.tabs.insert(n, (icon, tab.audio, active, !active && tab.asleep()));
                 s.add(
                     rect(x, 4, 36, 36),
                     session::initial(&tab.url),
@@ -1658,6 +1658,7 @@ fn main() {
         app.rescue();
         down::load(&app.config["downs"]);
         app.site_icons();
+        app.load_logos();
         if app.lock.is_some() && !smoke && !bench() {
             if update::clean() {
                 app.news = Some(lang::fill("RIFT se ha actualizado a la versión {}.", &[env!("CARGO_PKG_VERSION")]));
@@ -1847,6 +1848,7 @@ fn main() {
         pop::hide(pop::LIST);
         app.settle();
         app.keep_shots();
+        app.keep_logos();
         if app.on("wipe") && app.lock.is_some() {
             app.forget();
         }

@@ -174,21 +174,20 @@ impl App {
                 "◐  "
             } else if tab.protected {
                 "◆  "
-            } else if tab.sleep == 2 {
-                "Zz  "
-            } else if tab.unloaded() {
-                "☾  "
             } else {
                 ""
             };
             let active = n == self.active;
             let icon = design::icon(s, &tab.url, &tab.icon);
-            s.tabs.insert(n, (icon, tab.audio, active));
+            // Sin logo todavía, su inicial: así todas se distinguen.
+            let letter = (icon.is_none() && !tab.url.is_empty()).then(|| session::initial(&tab.url));
+            let asleep = !active && tab.asleep();
+            s.tabs.insert(n, (icon, tab.audio, active, asleep));
             s.add(
                 rect(x, 4, width - 4, 36),
                 format!("{prefix}{name}"),
                 14,
-                if active { white } else { muted },
+                if active { white } else if asleep { 0x8c8c98 } else { muted },
                 if tab.private {
                     if active { 0x46285e } else { 0x2a1c38 }
                 } else if active {
@@ -198,6 +197,7 @@ impl App {
                 },
                 Select(n),
             );
+            s.look(|l| l.letter = letter);
             s.add(rect(x + width - 32, 9, 24, 26), "\u{e711}", 13, muted, 0, Close(n));
             x += width;
         }
@@ -340,6 +340,42 @@ impl App {
         for f in fs::read_dir(dir).into_iter().flatten().flatten().map(|f| f.path()) {
             if !keep.contains(&f) {
                 let _ = fs::remove_file(f);
+            }
+        }
+    }
+    /// Logos de las pestañas que se van a restaurar: se ven aunque la web no se haya abierto aún.
+    fn logo_file(&self, url: &str) -> Option<PathBuf> {
+        let name = update::sha256(sites::host(url).as_bytes())?;
+        Some(self.root.join("logos").join(&name[..24]).with_extension("png"))
+    }
+    pub unsafe fn keep_logos(&self) {
+        let dir = self.root.join("logos");
+        if self.lock.is_none() {
+            return;
+        }
+        if !self.on("record") {
+            let _ = fs::remove_dir_all(dir);
+            return;
+        }
+        let _ = fs::create_dir_all(&dir);
+        let mut keep = vec![];
+        for t in self.tabs.iter().filter(|t| !t.private && allowed(&t.url) && (t.fixed || self.on("restore"))) {
+            let Some(file) = self.logo_file(&t.url).filter(|f| !keep.contains(f)) else { continue };
+            if let Some(pic) = &t.icon {
+                pic.save(&file);
+            }
+            keep.push(file);
+        }
+        for f in fs::read_dir(dir).into_iter().flatten().flatten().map(|f| f.path()) {
+            if !keep.contains(&f) {
+                let _ = fs::remove_file(f);
+            }
+        }
+    }
+    pub unsafe fn load_logos(&mut self) {
+        for n in 0..self.tabs.len() {
+            if self.tabs[n].icon.is_none() && allowed(&self.tabs[n].url) {
+                self.tabs[n].icon = self.logo_file(&self.tabs[n].url).and_then(|f| design::Picture::file(&f));
             }
         }
     }

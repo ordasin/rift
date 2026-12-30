@@ -1,5 +1,18 @@
 # Cambios de RIFT
 
+## 0.12.0 · Más limpio y más elegante
+
+### Aspecto
+
+- Ajustes: iconos finos y sin cuadros de color, cabecera más pequeña y más ajustes a la vista. El color del tema queda para lo que está activo.
+- La pestaña abierta se une a la barra de la dirección.
+- Las pestañas dormidas conservan el logo de su web, atenuado, en vez de cambiarlo por una luna. Si una web aún no tiene logo, se ve su inicial.
+- Accesos del inicio: cristal más claro y, al señalarlos, un brillo con el color de cada web. En ventanas pequeñas el nombre ya no queda pegado al borde.
+
+### Privacidad
+
+- Para mostrar los logos al reabrir, RIFT guarda en tu equipo el de cada pestaña que se vaya a restaurar. Nunca los de las privadas, ni con el historial desactivado.
+
 ## 0.11.0 · Más suave y más privado
 
 ### Aspecto y movimiento

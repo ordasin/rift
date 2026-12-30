@@ -760,7 +760,7 @@ pub unsafe fn tick(hwnd: HWND) {
                 }
                 busy |= now != to;
                 let (a, b) = (from.min(*now) as i32, from.max(*now) as i32);
-                areas.push(rect(a - 15, 36, b - a + 31, 3));
+                areas.push(rect(a - 15, 4, b - a + 31, 3));
             }
         }
         if !s.shift.is_empty() {

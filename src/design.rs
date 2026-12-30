@@ -37,6 +37,8 @@ pub struct Picture(
     #[allow(dead_code)] Option<IStream>,
     /// Necesita un fondo claro para distinguirse sobre la barra.
     bool,
+    /// Su color más vivo. 0 si no tiene ninguno.
+    pub u32,
 );
 impl Drop for Picture {
     fn drop(&mut self) {
@@ -53,7 +55,8 @@ impl Picture {
         if GdipLoadImageFromStream(data.as_raw(), &mut pic) != 0 {
             return None;
         }
-        Some(Rc::new(Self(pic, Some(data), dark(pic))))
+        let (dark, tone) = nature(pic);
+        Some(Rc::new(Self(pic, Some(data), dark, tone)))
     }
     /// Copia en memoria: GDI+ dejaría bloqueado el archivo mientras lo usa.
     pub unsafe fn file(path: &std::path::Path) -> Option<Rc<Self>> {
@@ -79,7 +82,7 @@ impl Picture {
         if GdipBitmapLockBits(bmp, &area, mode, RGB32, &mut data) == 0 {
             GdipBitmapUnlockBits(bmp, &mut data);
         }
-        Some(Rc::new(Self(bmp.cast(), None, false)))
+        Some(Rc::new(Self(bmp.cast(), None, false, 0)))
     }
     /// Icono que Windows da a un archivo: el suyo o, si aún no se puede leer, el de su tipo.
     pub unsafe fn shell(path: &std::path::Path, own: bool) -> Option<Rc<Self>> {
@@ -127,7 +130,7 @@ impl Picture {
         if GdipBitmapLockBits(bmp, &area, mode, 0x000E_200B, &mut data) == 0 {
             GdipBitmapUnlockBits(bmp, &mut data);
         }
-        Some(Rc::new(Self(bmp.cast(), None, false)))
+        Some(Rc::new(Self(bmp.cast(), None, false, 0)))
     }
     pub unsafe fn save(&self, path: &std::path::Path) {
         // Codificador PNG de GDI+.
@@ -173,6 +176,36 @@ impl Picture {
             GdipDrawImageRect(g, self.0, x, y, size, size);
             GdipDeleteGraphics(g);
         }
+    }
+    /// Medio transparente y sin color: la pestaña está dormida.
+    pub unsafe fn faded(&self, dc: HDC, x: f32, y: f32, size: f32) {
+        const RED: f32 = 0.45;
+        const REST: f32 = 0.35;
+        let m = ColorMatrix {
+            m: [
+                RED, 0.15, 0.15, 0., 0., //
+                REST, 0.65, REST, 0., 0., //
+                0.12, 0.12, 0.42, 0., 0., //
+                0., 0., 0., 0.55, 0., //
+                0., 0., 0., 0., 1.,
+            ],
+        };
+        let (mut g, mut a, mut w, mut h) = (null_mut(), null_mut(), 0, 0);
+        if self.2 {
+            form(dc, (x - 2., y - 2., size + 4., size + 4.), 4., 0x70e9e9ee, None, None);
+        }
+        if self.0.is_null() || GdipCreateFromHDC(dc, &mut g) != 0 {
+            return;
+        }
+        GdipGetImageWidth(self.0, &mut w);
+        GdipGetImageHeight(self.0, &mut h);
+        if GdipCreateImageAttributes(&mut a) == 0 {
+            GdipSetImageAttributesColorMatrix(a, ColorAdjustTypeDefault, 1, &m, null_mut(), ColorMatrixFlagsDefault);
+            GdipSetInterpolationMode(g, InterpolationModeHighQualityBicubic);
+            GdipDrawImageRectRect(g, self.0, x, y, size, size, 0., 0., w as f32, h as f32, UnitPixel, a, 0, null_mut());
+            GdipDisposeImageAttributes(a);
+        }
+        GdipDeleteGraphics(g);
     }
 }
 /// 32 bits sin transparencia.
@@ -252,7 +285,8 @@ fn blur_keeps_flat_areas() {
     assert_eq!(soften(&[0x204060; 12], 4, 3), vec![0x204060; 12]);
 }
 /// Luminosidad media de los píxeles visibles, con una muestra de 16 × 16 al recibir el icono.
-unsafe fn dark(pic: *mut GpImage) -> bool {
+/// Si necesita un fondo claro, y su color más vivo.
+unsafe fn nature(pic: *mut GpImage) -> (bool, u32) {
     let (mut w, mut h) = (0, 0);
     GdipGetImageWidth(pic, &mut w);
     GdipGetImageHeight(pic, &mut h);
@@ -264,7 +298,75 @@ unsafe fn dark(pic: *mut GpImage) -> bool {
             colors.push(c);
         }
     }
-    mostly_dark(&colors)
+    (mostly_dark(&colors), vivid(&colors))
+}
+/// Media de los píxeles, en la que cada uno pesa según lo intenso que es su color.
+fn vivid(argb: &[u32]) -> u32 {
+    let (mut sum, mut all) = ([0u64; 3], 0);
+    for c in argb.iter().filter(|c| **c >> 24 > 100) {
+        let part = [c >> 16 & 255, c >> 8 & 255, c & 255];
+        let spread = (part.iter().max().unwrap() - part.iter().min().unwrap()) as u64;
+        if spread > 40 {
+            all += spread;
+            (0..3).for_each(|n| sum[n] += part[n] as u64 * spread);
+        }
+    }
+    if all == 0 {
+        return 0;
+    }
+    let c = sum.iter().fold(0, |c, s| c << 8 | (s / all) as u32);
+    // Un color muy oscuro no se vería como brillo.
+    if luma(c) < 80 { mix(c, 0xffffff, 28) } else { c }
+}
+#[test]
+fn vivid_ignores_grey() {
+    assert_eq!(vivid(&[0xff808080, 0xffffffff, 0x00ff0000]), 0);
+    assert_eq!(vivid(&[0xffff0000, 0xffffffff, 0xff111111]), mix(0xff0000, 0xffffff, 28));
+}
+/// Pestaña abierta: esquinas redondas arriba y, abajo, dos curvas que la unen a la barra.
+/// `back` es el fondo desenfocado y su zona; `top` se desvanece hacia abajo (ARGB).
+pub unsafe fn tab(dc: HDC, r: RECT, back: Option<(&Picture, RECT)>, bar: u32, top: u32) {
+    const ROUND: f32 = 22.;
+    const FOOT: f32 = 7.;
+    let (mut g, mut path, mut t, mut brush) = (null_mut(), null_mut(), null_mut(), null_mut());
+    if GdipCreateFromHDC(dc, &mut g) != 0 {
+        return;
+    }
+    GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+    GdipSetInterpolationMode(g, InterpolationModeBilinear);
+    GdipSetPixelOffsetMode(g, PixelOffsetModeHalf);
+    let (x, y, end, low) = (r.left as f32, r.top as f32, r.right as f32, r.bottom as f32);
+    if GdipCreatePath(FillModeWinding, &mut path) == 0 {
+        let foot = FOOT * 2.;
+        GdipAddPathArc(path, x - foot, low - foot, foot, foot, 90., -90.);
+        GdipAddPathArc(path, x, y, ROUND, ROUND, 180., 90.);
+        GdipAddPathArc(path, end - ROUND, y, ROUND, ROUND, 270., 90.);
+        GdipAddPathArc(path, end, low - foot, foot, foot, 180., -90.);
+        GdipClosePathFigure(path);
+        let mut cover = 0xff000000 | bar;
+        if let Some((pic, area)) = back {
+            let (mut iw, mut ih) = (0, 0);
+            GdipGetImageWidth(pic.0, &mut iw);
+            GdipGetImageHeight(pic.0, &mut ih);
+            if iw > 0 && ih > 0 && GdipCreateTexture(pic.0, WrapModeTileFlipXY, &mut t) == 0 {
+                let (w, h) = ((area.right - area.left) as f32, (area.bottom - area.top) as f32);
+                GdipScaleTextureTransform(t, w / iw as f32, h / ih as f32, MatrixOrderPrepend);
+                GdipFillPath(g, t.cast(), path);
+                GdipDeleteBrush(t.cast());
+                // La misma mezcla que lleva la fila de la dirección.
+                cover = 196 << 24 | bar;
+            }
+        }
+        if GdipCreateSolidFill(cover, &mut brush) == 0 {
+            GdipFillPath(g, brush.cast(), path);
+            GdipDeleteBrush(brush.cast());
+        }
+        let b = gradient(r, top, top & 0xffffff);
+        GdipFillPath(g, b.cast(), path);
+        GdipDeleteBrush(b.cast());
+        GdipDeletePath(path);
+    }
+    GdipDeleteGraphics(g);
 }
 fn mostly_dark(argb: &[u32]) -> bool {
     let seen: Vec<_> = argb.iter().filter(|c| *c >> 24 > 100).collect();
@@ -301,6 +403,25 @@ pub unsafe fn square(hwnd: HWND, on: bool) {
 /// Rectángulo redondeado con bordes suavizados.
 pub unsafe fn round(dc: HDC, r: RECT, radius: f32, color: u32, edge: Option<u32>) {
     shape(dc, r, radius, 0xff000000 | color, None, edge)
+}
+/// Solo el filo, con transparencia (ARGB).
+pub unsafe fn rim(dc: HDC, r: RECT, radius: f32, color: u32) {
+    let (mut g, mut pen, mut path) = (null_mut(), null_mut(), null_mut());
+    if GdipCreateFromHDC(dc, &mut g) != 0 {
+        return;
+    }
+    GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+    GdipSetPixelOffsetMode(g, PixelOffsetModeHalf);
+    if GdipCreatePen1(color, 1.3, UnitPixel, &mut pen) == 0 {
+        if GdipCreatePath(FillModeWinding, &mut path) == 0 {
+            let (w, h) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
+            outline(path, r.left as f32 + 0.6, r.top as f32 + 0.6, w - 1.2, h - 1.2, radius - 0.6);
+            GdipDrawPath(g, pen, path);
+            GdipDeletePath(path);
+        }
+        GdipDeletePen(pen);
+    }
+    GdipDeleteGraphics(g);
 }
 /// Como `round`, con transparencia (ARGB) y un segundo color opcional para un degradado vertical.
 pub unsafe fn shape(
@@ -425,7 +546,7 @@ pub unsafe fn assets(root: &std::path::Path) {
         if i < 5 {
             let mut p = null_mut();
             GdipLoadImageFromFile(wide(&path.to_string_lossy()).as_ptr(), &mut p);
-            SCENE.with_borrow_mut(|s| s.icons.push(Rc::new(Picture(p, None, false))));
+            SCENE.with_borrow_mut(|s| s.icons.push(Rc::new(Picture(p, None, false, nature(p).1))));
         }
     }
 }

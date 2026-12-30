@@ -277,6 +277,8 @@ pub struct Look {
     pub detail: Option<String>,
     /// Cabecera de una sección de ajustes.
     pub banner: bool,
+    /// Icono fino y sin placa, y cabecera sin tarjeta.
+    pub slim: bool,
     pub icon: &'static str,
     /// Color propio de su sección de ajustes.
     pub tint: Option<u32>,
@@ -349,8 +351,8 @@ pub struct Scene {
 /// Zona, texto, tamaño, color, fondo y acción.
 pub type Label = (RECT, String, i32, u32, u32, Action);
 pub type Looks = std::collections::HashMap<usize, Look>;
-/// Icono, si suena y si es la abierta.
-pub type Tabs = std::collections::HashMap<usize, (Option<Rc<design::Picture>>, bool, bool)>;
+/// Icono, si suena, si es la abierta y si está dormida.
+pub type Tabs = std::collections::HashMap<usize, (Option<Rc<design::Picture>>, bool, bool, bool)>;
 thread_local! {pub static SCENE:RefCell<Scene>=RefCell::new(Scene::default());}
 pub fn rgb(n: u32) -> u32 {
     (n >> 16) | (n & 0xff00) | ((n & 255) << 16)
@@ -675,7 +677,7 @@ impl Scene {
         let mid = (r.top + r.bottom) / 2;
         let mut b = rect(r.left + 12, mid - side / 2, side, side);
         let glow = (heat * 22.) as u32;
-        if look.banner {
+        if look.banner && !look.slim {
             // El icono de la sección, enorme y casi transparente, asoma por la derecha.
             let huge = icons(fonts, 92);
             let old = SelectObject(dc, huge);
@@ -687,12 +689,14 @@ impl Scene {
             RestoreDC(dc, saved);
             SelectObject(dc, old);
         }
-        if look.pic.is_none() {
+        if look.pic.is_none() && !look.slim {
             design::shape(dc, b, if look.banner { 13. } else { 10. }, 0xff000000 | design::mix(accent, 0xffffff, 10 + glow / 2), Some(0xff000000 | design::mix(accent, 0x000000, 34 - glow)), None);
         }
-        let old = SelectObject(dc, icons(fonts, if look.banner { 20 } else { 15 }));
+        let old = SelectObject(dc, icons(fonts, if look.banner { 20 } else if look.slim { 18 } else { 15 }));
         let flags = DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS;
-        SetTextColor(dc, 0xffffff);
+        // El color se reserva para lo que está activo o bajo el ratón. Borrar va siempre en rojo.
+        let quiet = if accent == 0xff5a5a { 0xf07070 } else { design::mix(0xc4c4ce, self.color, (heat * 100.) as u32) };
+        SetTextColor(dc, rgb(if look.slim { quiet } else { 0xffffff }));
         if let Some(pic) = &look.pic {
             // El logo propio de un programa va sin placa.
             pic.draw(dc, b.left as f32, b.top as f32, side as f32);
@@ -723,8 +727,8 @@ impl Scene {
                 let w = (size.cx + 20).min((r.right - r.left) / 2);
                 let mut b = rect(r.right - w - 12, mid - 13, w, 26);
                 let live = !matches!(action, Action::NoneOp);
-                design::round(dc, b, 13., design::mix(bg, if live { self.color } else { 0xffffff }, if live { 20 + glow } else { 7 }), None);
-                SetTextColor(dc, rgb(if live { design::mix(self.color, 0xffffff, 60) } else { 0xd0d0da }));
+                design::round(dc, b, 13., design::mix(bg, if live && !look.slim { self.color } else { 0xffffff }, if live { 9 + glow / 2 } else { 5 }), None);
+                SetTextColor(dc, rgb(if live { 0xf0f0f6 } else { 0xb4b4c0 }));
                 b.left += 6;
                 b.right -= 6;
                 DrawTextW(dc, v.as_ptr(), -1, &mut b, flags | DT_CENTER);
@@ -733,7 +737,7 @@ impl Scene {
             Some(Some(settings::Side::Button(room))) => end = r.right - room,
             _ => {}
         }
-        let left = r.left + 12 + side + 12;
+        let left = if look.banner && look.slim { r.left + 2 } else { r.left + 12 + side + 12 };
         let mut mid = mid;
         if let Some(done) = look.done {
             // El texto sube un poco y deja sitio a la barra.
@@ -747,12 +751,12 @@ impl Scene {
         let f = *fonts.entry(*size).or_insert_with(|| font(*size));
         SelectObject(dc, f);
         SetTextColor(dc, rgb(*fg));
-        let mut b = rect(left, mid - 20, end - left, 21);
+        let mut b = if look.banner && look.slim { rect(left, mid - 23, end - left, 25) } else { rect(left, mid - 20, end - left, 21) };
         DrawTextW(dc, wide(name).as_ptr(), -1, &mut b, flags);
         let f = *fonts.entry(12).or_insert_with(|| font(12));
         SelectObject(dc, f);
-        SetTextColor(dc, rgb(if look.banner { design::mix(accent, 0xffffff, 72) } else { 0xa2a2ae }));
-        let mut b = rect(left, mid + 1, end - left, 17);
+        SetTextColor(dc, rgb(if look.banner && !look.slim { design::mix(accent, 0xffffff, 72) } else { 0xa2a2ae }));
+        let mut b = rect(left, mid + if look.banner && look.slim { 4 } else { 1 }, end - left, 17);
         DrawTextW(dc, wide(text).as_ptr(), -1, &mut b, flags);
         SelectObject(dc, old);
     }
@@ -807,7 +811,7 @@ impl Scene {
         if let Some(x) = anim::mark().map(|x| x + by as f32) {
             let small = self.labels.iter().any(|l| matches!(l.5, Select(n) if l.0.top == 4 && l.0.right - l.0.left < 50 && self.tabs.get(&n).is_some_and(|t| t.2)));
             let w = if small { 14. } else { 26. };
-            design::form(dc, (x - w / 2., 36., w, 3.), 1.5, 0xff000000 | self.color, None, None);
+            design::form(dc, (x - w / 2., 4., w, 3.), 1.5, 0xff000000 | self.color, None, None);
         }
     }
     /// Fondo del panel abierto: cristal en el inicio y color liso sobre una página.
@@ -921,7 +925,7 @@ impl Scene {
             }
             let same = match &b.5 {
                 Select(n) => {
-                    let tab = |t: &Tabs| t.get(n).map(|t| (t.0.as_ref().map(Rc::as_ptr), t.1, t.2));
+                    let tab = |t: &Tabs| t.get(n).map(|t| (t.0.as_ref().map(Rc::as_ptr), t.1, t.2, t.3));
                     // La raya que separa dos pestañas depende de la siguiente.
                     let next = |t: &Tabs| t.get(&(n + 1)).map(|t| t.2);
                     tab(tabs) == tab(&self.tabs) && next(tabs) == next(&self.tabs)
@@ -929,7 +933,9 @@ impl Scene {
                 _ => true,
             };
             if !same || face(looks, i) != face(&self.looks, j) || (&a.1, a.2, a.3, a.4) != (&b.1, b.2, b.3, b.4) {
-                out.push(b.0);
+                // La abierta se une a la barra y sobresale por los lados.
+                let tab = matches!(b.5, Select(_)) && b.0.top == 4;
+                out.push(if tab { rect(b.0.left - 8, 4, b.0.right - b.0.left + 16, 40) } else { b.0 });
             }
         }
         Some(out)
@@ -983,18 +989,21 @@ impl Scene {
             let r = &rect(r.left + by, r.top + down, r.right - r.left, r.bottom - r.top);
             let lifted = grip.is_some() && matches!(action, Select(n) if r.top == 4 && Some(*n) == grip);
             let base = &if lifted && *base == 0 { design::PIN[self.theme] } else { *base };
-            if r.left >= clip.right
-                || r.right <= clip.left
+            let selected =
+                matches!(action,Select(n) if r.top==4 &&self.tabs.get(n).is_some_and(|t|t.2));
+            let (side, foot) = if selected { (8, 4) } else { (0, 0) };
+            if r.left - side >= clip.right
+                || r.right + side <= clip.left
                 || r.top >= clip.bottom
-                || r.bottom <= clip.top
+                || r.bottom + foot <= clip.top
             {
                 continue;
             }
             if look.rail {
-                let (at, color) = settings::rail(anim::rail(self.section));
-                let y = r.top as f32 + at * 50.;
+                let y = r.top as f32 + anim::rail(self.section) * 50.;
+                let color = design::mix(design::TILE[self.theme], 0xffffff, 5);
                 design::form(dc, (r.left as f32 + 5., y, 44., 44.), 12., 0xff000000 | color, None, None);
-                design::form(dc, (r.left as f32, y + 12., 3., 20.), 1.5, 0xff000000 | color, None, None);
+                design::form(dc, (r.left as f32, y + 12., 3., 20.), 1.5, 0xff000000 | self.color, None, None);
                 continue;
             }
             let mut _cut = None;
@@ -1007,7 +1016,7 @@ impl Scene {
                     IntersectClipRect(dc, l.left, l.top + 1, l.right, l.bottom - 1);
                 }
             }
-            let idle = matches!(action, NoneOp | Focus | Search | Chart(_));
+            let idle = selected || matches!(action, NoneOp | Focus | Search | Chart(_));
             let heat = if idle { 0. } else { anim::heat(i) };
             let over = heat > 0.5;
             let hot = if DOWN.with(Cell::get) == Some(i) {
@@ -1019,7 +1028,7 @@ impl Scene {
             };
             // Sin color propio, el resalte aparece sobre lo que haya detrás.
             let veil = ((heat * 235.) as u32) << 24 | hot;
-            let bg = &if *base == 0 { 0 } else { design::mix(*base, hot, (heat * 100.) as u32) };
+            let bg = &if *base == 0 || look.tile { *base } else { design::mix(*base, hot, (heat * 100.) as u32) };
             if r.top == 52 && matches!(label.as_str(), "←" | "→" | "↻" | "⌂") {
                 navigation_icon(dc, r, label, if over { 0xffffff } else { *fg }, if heat > 0. { veil } else { 0 });
                 continue;
@@ -1032,8 +1041,6 @@ impl Scene {
                 design::logo(dc, *r, false);
                 continue;
             }
-            let selected =
-                matches!(action,Select(n) if r.top==4 &&self.tabs.get(n).is_some_and(|t|t.2));
             if let Some((c, on)) = look.dot {
                 let (x, y) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
                 if on || over {
@@ -1086,6 +1093,7 @@ impl Scene {
                     let inset = if look.detail.is_some() { 56 } else { 38 };
                     fill(dc, rect(r.left + inset, r.bottom - 1, r.right - r.left - inset - 12, 1), line);
                 }
+            } else if look.banner && look.slim {
             } else if look.banner {
                 let solid = |c| 0xff000000 | c;
                 let low = design::mix(design::TILE[self.theme], look.tint.unwrap_or(self.color), 10);
@@ -1095,17 +1103,22 @@ impl Scene {
             } else if let (true, Some(f)) = (look.glass, &frost) {
                 // Cristal esmerilado: el fondo desenfocado, un tinte y un filo de luz.
                 {
-                    let warm = design::mix(0x121217, self.color, (heat * 22.) as u32);
-                    let light = design::mix(0xffffff, self.color, (heat * 100.) as u32);
+                    // Los accesos se iluminan con el color de su web, no con el del tema.
+                    let own = if shortcut { 0xffffff } else { self.color };
+                    let warm = design::mix(0x121217, own, (heat * if shortcut { 6. } else { 22. }) as u32);
+                    let light = design::mix(0xffffff, own, (heat * 100.) as u32);
                     let edge = 0x22000000 + (((heat * 120.) as u32) << 24) | light;
-                    design::paper(dc, *r, if shortcut { 20. } else { 19. }, f, whole, 0x8c000000 | warm, edge);
+                    design::paper(dc, *r, if shortcut { 20. } else { 19. }, f, whole, if shortcut { 0x74000000 } else { 0x8c000000 } | warm, edge);
                 }
-            } else if let (Select(_), true, true) = (action, selected, r.right - r.left > 50) {
-                // La pestaña abierta recoge un poco del acento por abajo.
-                let solid = |c| 0xff000000 | c;
-                let (top, low) = (design::mix(*bg, 0xffffff, 4), design::mix(*bg, self.color, 13));
-                design::shape(dc, *r, 12., solid(top), Some(solid(low)), None);
+            } else if selected {
+                // La pestaña abierta y la fila de la dirección son una misma pieza.
+                let private = !label.is_empty() && *base == 0x46285e;
+                let light = if private { 0xa0804cb8 } else { 0x24ffffff };
+                let area = rect(r.left, r.top, r.right - r.left, 44 - r.top);
+                design::tab(dc, area, frost.as_ref().map(|f| (&**f, whole)), design::NAV[self.theme], light);
             } else if look.flow && look.detail.is_some() {
+            } else if *base == 0 && heat > 0. && matches!(action, Select(_)) && r.top == 4 {
+                design::shape(dc, *r, 11., ((heat * 26.) as u32) << 24 | 0xffffff, None, None);
             } else if *base == 0 && heat > 0. {
                 design::shape(dc, *r, 12., veil, None, None);
             } else if *bg != 0 {
@@ -1129,6 +1142,15 @@ impl Scene {
                         *bg,
                         edge.then_some(stroke),
                     );
+                }
+            }
+            if shortcut {
+                // Un brillo del color de cada web sube desde abajo al señalarla.
+                let tone = look.pic.as_ref().map_or(self.color, |p| if p.3 == 0 { 0xc8c8d4 } else { p.3 });
+                let (low, edge) = ((22. + heat * 100.) as u32, (heat * 190.) as u32);
+                design::shape(dc, *r, 20., tone, Some(low << 24 | tone), None);
+                if edge > 0 {
+                    design::rim(dc, *r, 20., edge << 24 | tone);
                 }
             }
             if let (false, Select(n)) = (selected, action) {
@@ -1183,9 +1205,13 @@ impl Scene {
                 area.right = area.left + 42;
             }
             if shortcut {
-                let size = 32. + heat * 4.;
+                // Icono y nombre van centrados juntos, también en las tarjetas bajas.
+                let low = r.bottom - r.top < 80;
+                let (icon, gap) = if low { (26, 5) } else { (32, 8) };
+                let start = r.top + (r.bottom - r.top - icon - gap - 18) / 2;
+                let size = icon as f32 + heat * 4.;
                 let x = (r.left + r.right) as f32 / 2. - size / 2.;
-                let y = (r.top + (r.bottom - r.top - 55) / 2) as f32 + (32. - size) / 2.;
+                let y = start as f32 + (icon as f32 - size) / 2.;
                 if let Some(pic) = &look.pic {
                     pic.draw(dc, x, y, size);
                 } else {
@@ -1198,12 +1224,16 @@ impl Scene {
                     DrawTextW(dc, wide(sign).as_ptr(), -1, &mut b, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
                     SelectObject(dc, f);
                 }
-                area.top += 40;
+                area.top = start + icon + gap;
+                area.bottom = area.top + 18;
+                area.left += 3;
+                area.right -= 3;
             }
             if let Select(n) = action {
                 if r.top == 4 && r.right - r.left < 50 {
-                    if let Some(pic) = self.tabs.get(n).and_then(|t| t.0.as_ref()) {
-                        pic.draw(dc, (r.left + 9) as f32, (r.top + 9) as f32, 18.);
+                    if let Some((Some(pic), _, _, asleep)) = self.tabs.get(n) {
+                        let (x, y) = ((r.left + 9) as f32, (r.top + 9) as f32);
+                        if *asleep { pic.faded(dc, x, y, 18.) } else { pic.draw(dc, x, y, 18.) }
                         SelectObject(dc, old);
                         continue;
                     }
@@ -1211,10 +1241,20 @@ impl Scene {
                     align = DT_LEFT;
                     area.left += 10;
                     area.right -= 28;
-                    if let Some((pic, audio, _)) = self.tabs.get(n) {
+                    if let Some((pic, audio, _, asleep)) = self.tabs.get(n) {
+                        let (x, y) = (area.left as f32, (r.top + 10) as f32);
                         if let Some(pic) = pic {
-                            pic.draw(dc, area.left as f32, (r.top + 10) as f32, 16.);
-                            area.left += 22;
+                            if *asleep { pic.faded(dc, x, y, 16.) } else { pic.draw(dc, x, y, 16.) }
+                            area.left += 23;
+                        } else if let Some(letter) = &look.letter {
+                            let back = design::mix(design::TILE[self.theme], 0xffffff, if *asleep { 4 } else { 14 });
+                            design::form(dc, (x, y, 16., 16.), 5., 0xff000000 | back, None, None);
+                            let tiny = *fonts.entry(-10).or_insert_with(|| font(-10));
+                            SelectObject(dc, tiny);
+                            let mut b = rect(area.left, r.top + 10, 16, 16);
+                            DrawTextW(dc, wide(letter).as_ptr(), -1, &mut b, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                            SelectObject(dc, f);
+                            area.left += 23;
                         }
                         if *audio {
                             let mut b = rect(area.right - 19, r.top, 19, 36);
@@ -1660,7 +1700,8 @@ fn only_changes_are_drawn() {
     assert!(s.changes(&old, &tabs, &Looks::new()).unwrap().is_empty());
     s.labels[1].1 = "Tres".into();
     let zones = s.changes(&old, &tabs, &Looks::new()).unwrap();
-    assert!(zones.len() == 1 && zones[0].left == 90);
+    // Con margen para las curvas que unen la abierta a la barra.
+    assert!(zones.len() == 1 && zones[0].left == 82 && zones[0].right == 188);
     s.labels[0].0.right += 1;
     assert!(s.changes(&old, &tabs, &Looks::new()).is_none());
     s.labels.pop();

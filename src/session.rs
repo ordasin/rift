@@ -74,6 +74,10 @@ impl Tab {
     pub fn unloaded(&self) -> bool {
         self.view.is_none() && !self.url.is_empty()
     }
+    /// En reposo o fuera de la memoria.
+    pub fn asleep(&self) -> bool {
+        self.sleep == 2 || self.unloaded()
+    }
     pub fn unload(&mut self) {
         self.view = None;
         self.id = 0;
